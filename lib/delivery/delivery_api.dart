@@ -5,14 +5,14 @@
 // server already exposes (the server folder is intentionally untouched):
 //
 //   POST /vsArogya/agent-login   { mobile, password }      -> { success, message }
-//   GET  /vsArogya/all-orders                              -> every order (public)
+//   GET  /vsArogya/all-orders                              -> my + unassigned orders (token)
 //   PUT  /vsArogya/outof-delivery/:id   Shipped          -> Out for Delivery
 //   PUT  /vsArogya/delivered-prder/:id  Out for Delivery -> Delivered
 //
 // A delivery agent's "tasks" are the orders currently Shipped (ready to pick
-// up) or Out for Delivery (ready to complete). The backend has no per-agent
-// order assignment field yet, so every agent sees the same live dispatch
-// queue — see the notes in delivery_models.dart.
+// up) or Out for Delivery (ready to complete). The server returns only the
+// orders assigned to this agent plus orders nobody has been assigned yet; an
+// agent who picks up an unassigned order becomes its agent.
 //
 // Every method is offline-safe: it never throws and degrades to null / false so
 // the UI keeps its current state instead of crashing.
@@ -24,6 +24,7 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:http/http.dart' as http;
 
 import '../services/api_config.dart';
+import '../services/auth_service.dart';
 import 'delivery_models.dart';
 
 class DeliveryApi {
@@ -68,7 +69,8 @@ class DeliveryApi {
   Future<List<DeliveryTask>?> getTasks() async {
     try {
       final res = await _client
-          .get(Uri.parse('$baseUrl/vsArogya/all-orders'))
+          .get(Uri.parse('$baseUrl/vsArogya/all-orders'),
+              headers: _authHeaders(DeliveryController.instance.token))
           .timeout(_timeout);
       if (res.statusCode < 200 || res.statusCode >= 300) return null;
       final body = jsonDecode(res.body) as Map<String, dynamic>;
@@ -96,7 +98,8 @@ class DeliveryApi {
   Future<List<DeliveredRecord>?> getDeliveredOrders() async {
     try {
       final res = await _client
-          .get(Uri.parse('$baseUrl/vsArogya/all-orders'))
+          .get(Uri.parse('$baseUrl/vsArogya/all-orders'),
+              headers: _authHeaders(DeliveryController.instance.token))
           .timeout(_timeout);
       if (res.statusCode < 200 || res.statusCode >= 300) return null;
       final body = jsonDecode(res.body) as Map<String, dynamic>;
@@ -172,10 +175,16 @@ class DeliveryApi {
     }
   }
 
-  static Map<String, String> _authHeaders(String? token) => {
-        'Content-Type': 'application/json',
-        if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
-      };
+  /// The server now requires a login token on every delivery call. An agent
+  /// signed in through /agent-login carries its own token; one signed in
+  /// through the main /login uses the shared AuthService token.
+  static Map<String, String> _authHeaders(String? token) {
+    final t = (token != null && token.isNotEmpty) ? token : AuthService.authToken;
+    return {
+      'Content-Type': 'application/json',
+      if (t != null && t.isNotEmpty) 'Authorization': 'Bearer $t',
+    };
+  }
 
   /// Shipped -> Out for Delivery (agent accepts / picks up the order).
   Future<bool> pickUp(String orderId) =>
@@ -188,7 +197,10 @@ class DeliveryApi {
   Future<bool> _put(String path) async {
     try {
       final res =
-          await _client.put(Uri.parse('$baseUrl$path')).timeout(_timeout);
+          await _client
+              .put(Uri.parse('$baseUrl$path'),
+                  headers: _authHeaders(DeliveryController.instance.token))
+              .timeout(_timeout);
       return res.statusCode >= 200 && res.statusCode < 300;
     } catch (_) {
       return false;

@@ -38,6 +38,10 @@ subprojects {
             if (current == null || current < 36) {
                 android.compileSdkVersion(36)
             }
+            // Lint's comment checks crash on JDK 17 (they call List.removeLast(),
+            // a Java 21 API) and fail the release build inside plugin modules.
+            // Safe to drop this once the build runs on JDK 21 or newer.
+            android.lintOptions.disable("EasterEgg", "StopShip")
         }
     }
 }

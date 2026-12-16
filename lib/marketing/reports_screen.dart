@@ -10,8 +10,7 @@
 //   • Order Report  → GET /vsArogya/order-report   (.xlsx, all orders)
 //   • Vendor Report → GET /vsArogya/vendor-report  (.xlsx, all vendors)
 //
-// Stock Report has no backend endpoint yet, so its card is marked "Coming
-// soon" and Generate explains that instead of failing.
+//   • Stock Report  → GET /vsArogya/stock-report   (.xlsx, stock + batches)
 //
 // The server exports the FULL table (it takes no date/format parameters), so
 // this screen deliberately has no date-range or CSV options — they can be
@@ -53,7 +52,17 @@ class _MarketingReportsScreenState extends State<MarketingReportsScreen> {
   // null means the endpoint doesn't exist yet (Stock).
   // ---------------------------------------------------------------------------
 
-  static const _cards = [
+  // Typed explicitly so `path` stays nullable: a future card with no endpoint
+  // yet can still use null to show "Coming soon".
+  static const List<
+      ({
+        ReportType type,
+        IconData icon,
+        Color color,
+        String title,
+        String subtitle,
+        String? path,
+      })> _cards = [
     (
       type: ReportType.vendor,
       icon: Icons.storefront_outlined,
@@ -68,7 +77,7 @@ class _MarketingReportsScreenState extends State<MarketingReportsScreen> {
       color: MarketingColors.orange,
       title: 'Stock Report',
       subtitle: 'Current stock of every product with low / out-of-stock flags',
-      path: null, // no backend endpoint yet → "Coming soon"
+      path: '/vsArogya/stock-report',
     ),
     (
       type: ReportType.order,

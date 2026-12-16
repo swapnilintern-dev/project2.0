@@ -36,6 +36,13 @@ class MarketingApi {
 
   static String get baseUrl => ApiConfig.baseUrl;
 
+  /// The staff session token. Product, banner, order and vendor routes on the
+  /// server require it.
+  static Map<String, String> get authOnly => {
+        if (AuthService.authToken != null)
+          'Authorization': 'Bearer ${AuthService.authToken}',
+      };
+
   /// Uploads can be large (up to 10 images + a 100 MB video); give them room.
   static const Duration _uploadTimeout = Duration(minutes: 5);
 
@@ -101,6 +108,7 @@ class MarketingApi {
         'POST',
         Uri.parse('$baseUrl/vsArogya/add-product'),
       );
+      req.headers.addAll(authOnly);
       req.fields.addAll(_productFields(p));
       for (final img in images) {
         req.files.add(await _imagePart('images', img));
@@ -136,6 +144,7 @@ class MarketingApi {
         'PUT',
         Uri.parse('$baseUrl/vsArogya/update-product/${p.id}'),
       );
+      req.headers.addAll(authOnly);
       // Inventory (stock/batch/expiry) is owned by the batch model on an edit —
       // see BatchApi — so it is intentionally left out here.
       req.fields.addAll(_productFields(p, includeInventory: false));
@@ -203,6 +212,7 @@ class MarketingApi {
         'PUT',
         Uri.parse('$baseUrl/vsArogya/update-product/$id'),
       );
+      req.headers.addAll(authOnly);
       req.fields['active'] = active.toString();
       final streamed = await req.send().timeout(_timeout);
       final res = await http.Response.fromStream(streamed);
@@ -217,7 +227,7 @@ class MarketingApi {
   Future<List<InventoryProduct>?> getProducts() async {
     try {
       final res = await _client
-          .get(Uri.parse('$baseUrl/vsArogya/all-products'))
+          .get(Uri.parse('$baseUrl/vsArogya/all-products'), headers: authOnly)
           .timeout(_timeout);
       if (!_isOk(res)) return null;
       final body = jsonDecode(res.body) as Map<String, dynamic>;
@@ -235,7 +245,8 @@ class MarketingApi {
   Future<bool> deleteProduct(String id) async {
     try {
       final res = await _client
-          .delete(Uri.parse('$baseUrl/vsArogya/delete-product/$id'))
+          .delete(Uri.parse('$baseUrl/vsArogya/delete-product/$id'),
+              headers: authOnly)
           .timeout(_timeout);
       return _isOk(res);
     } catch (_) {
@@ -658,6 +669,7 @@ class BannerApi {
         'POST',
         Uri.parse('$baseUrl/vsArogya/promo-banners'),
       );
+      req.headers.addAll(MarketingApi.authOnly);
       req.fields.addAll({
         'tag': (j['tag'] ?? 'OFFER').toString(),
         'title': (j['title'] ?? '').toString(),
@@ -689,7 +701,8 @@ class BannerApi {
   Future<bool> deleteBanner(String id) async {
     try {
       final res = await _client
-          .delete(Uri.parse('$baseUrl/vsArogya/promo-banners/$id'))
+          .delete(Uri.parse('$baseUrl/vsArogya/promo-banners/$id'),
+              headers: MarketingApi.authOnly)
           .timeout(_timeout);
       return MarketingApi._isOk(res);
     } catch (_) {
@@ -875,14 +888,24 @@ class MarketingOrdersApi {
           'Cookie': AuthService.sessionCookie!,
       };
 
+  /// Order id -> assigned delivery agent's name, as saved on the server.
+  /// Filled by [getOrders].
+  final Map<String, String> assignedAgents = {};
+
   Future<List<MarketingOrder>?> getOrders() async {
     try {
       final res = await _client
-          .get(Uri.parse('$baseUrl/vsArogya/all-orders'))
+          .get(Uri.parse('$baseUrl/vsArogya/all-orders'), headers: _headers)
           .timeout(_timeout);
       if (!MarketingApi._isOk(res)) return null;
       final body = jsonDecode(res.body) as Map<String, dynamic>;
       final list = (body['allOrders'] as List?) ?? const [];
+      assignedAgents.clear();
+      for (final j in list.whereType<Map<String, dynamic>>()) {
+        final id = (j['_id'] ?? '').toString();
+        final name = (j['deliveryAgentName'] ?? '').toString().trim();
+        if (id.isNotEmpty && name.isNotEmpty) assignedAgents[id] = name;
+      }
       return list
           .whereType<Map<String, dynamic>>()
           .map(_fromBackend)
@@ -901,7 +924,7 @@ class MarketingOrdersApi {
   Future<List<DeliveryAgent>?> getDeliveryAgents() async {
     try {
       final res = await _client
-          .get(Uri.parse('$baseUrl/vsArogya/all-vendors'))
+          .get(Uri.parse('$baseUrl/vsArogya/all-vendors'), headers: _headers)
           .timeout(_timeout);
       if (!MarketingApi._isOk(res)) return null;
       final body = jsonDecode(res.body) as Map<String, dynamic>;
@@ -924,8 +947,11 @@ class MarketingOrdersApi {
   Future<String?> confirmOrder(String id) =>
       _put('/vsArogya/confirm-order/$id', timeout: _slowTimeout);
   Future<String?> shipOrder(String id) => _put('/vsArogya/shipped-order/$id');
-  Future<String?> outForDeliveryOrder(String id) =>
-      _put('/vsArogya/outof-delivery/$id');
+  /// Shipped -> Out for Delivery. With [agentId] the server also saves which
+  /// delivery agent has the order, so only that agent sees it.
+  Future<String?> outForDeliveryOrder(String id, {String? agentId}) =>
+      _put('/vsArogya/outof-delivery/$id',
+          body: agentId == null ? null : {'agentId': agentId});
   Future<String?> deliverOrder(String id) =>
       _put('/vsArogya/delivered-prder/$id');
 
@@ -939,10 +965,13 @@ class MarketingOrdersApi {
   /// Shared PUT: null = success, else the server's message / a generic error.
   /// [timeout] overrides the default for slow endpoints (e.g. accept, which
   /// renders the invoice PDF inline on the server).
-  Future<String?> _put(String path, {Duration? timeout}) async {
+  Future<String?> _put(String path,
+      {Duration? timeout, Map<String, dynamic>? body}) async {
     try {
       final res = await _client
-          .put(Uri.parse('$baseUrl$path'), headers: _headers)
+          .put(Uri.parse('$baseUrl$path'),
+              headers: _headers,
+              body: body == null ? null : jsonEncode(body))
           .timeout(timeout ?? _timeout);
       if (MarketingApi._isOk(res)) return null;
       return _serverMessage(res) ?? 'Update failed — try again';
@@ -962,7 +991,7 @@ class MarketingOrdersApi {
     const staffRoles = {'admin', 'delivery', 'marketing', 'outlet', 'agent'};
     try {
       final res = await _client
-          .get(Uri.parse('$baseUrl/vsArogya/all-vendors'))
+          .get(Uri.parse('$baseUrl/vsArogya/all-vendors'), headers: _headers)
           .timeout(_timeout);
       if (!MarketingApi._isOk(res)) return null;
       final body = jsonDecode(res.body) as Map<String, dynamic>;

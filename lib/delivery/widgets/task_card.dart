@@ -121,7 +121,10 @@ class TaskCard extends StatelessWidget {
                   isActive),
               const SizedBox(width: 14),
               _meta(Icons.payments_outlined,
-                  'COD ${formatRupees(task.codAmount)}', isActive),
+                  task.paid
+                      ? 'Paid online'
+                      : 'COD ${formatRupees(task.codAmount)}',
+                  isActive),
             ],
           ),
           if (actionLabel != null) ...[

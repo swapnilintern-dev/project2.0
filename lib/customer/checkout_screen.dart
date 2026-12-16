@@ -150,9 +150,19 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       // its real id so invoice + live tracking work.
       var placedId = backendId;
       placedId ??= await _api.recoverPlacedOrderId(knownIds);
-      if (placedId != null) {
-        await _api.payForOrder(placedId, method: PaymentMethod.cod);
+      if (placedId == null) {
+        // The server never confirmed an order. Keep the cart and say so, rather
+        // than showing a "placed" order that the server may not have.
+        if (!mounted) return;
+        setState(() => _placing = false);
+        showAppSnack(
+            context,
+            'Could not confirm your order with the server. '
+            'Check My Orders before trying again.',
+            success: false);
+        return;
       }
+      await _api.payForOrder(placedId, method: PaymentMethod.cod);
       await _finalizeLocally(placedId);
       return;
     }

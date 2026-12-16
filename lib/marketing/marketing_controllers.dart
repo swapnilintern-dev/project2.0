@@ -30,8 +30,7 @@ class MarketingOrdersController extends ChangeNotifier {
   bool _loaded = false;
 
   // Which delivery agent an order was assigned to (by order id -> agent name).
-  // The backend has no field to persist this yet, so it's remembered in memory
-  // for the session and survives refreshes (the map isn't cleared on reload).
+  // Saved on the server (order.deliveryAgentName) and re-read on every refresh.
   final Map<String, String> _assignedAgents = {};
 
   List<MarketingOrder> get orders => List.unmodifiable(_orders);
@@ -48,6 +47,7 @@ class MarketingOrdersController extends ChangeNotifier {
       _orders
         ..clear()
         ..addAll(backend);
+      _assignedAgents.addAll(_api.assignedAgents);
     }
     _loaded = true;
     notifyListeners();
@@ -94,13 +94,32 @@ class MarketingOrdersController extends ChangeNotifier {
     return error;
   }
 
-  /// Assigns [agent] to the order and advances it to Out for Delivery. The
-  /// status change persists to the backend (PUT /outof-delivery/:id); the agent
-  /// choice is remembered locally (no server field for it yet). Returns null
-  /// on success or a user-facing error.
-  Future<String?> assignAgent(String orderId, DeliveryAgent agent) {
+  /// Assigns [agent] to the order and moves it to Out for Delivery. Both the
+  /// status and the chosen agent are saved on the server
+  /// (PUT /outof-delivery/:id with { agentId }). Returns null on success or a
+  /// user-facing error.
+  Future<String?> assignAgent(String orderId, DeliveryAgent agent) async {
+    final i = _orders.indexWhere((o) => o.id == orderId);
+    if (i < 0) return null;
+    final previous = _orders[i];
+    final previousAgent = _assignedAgents[orderId];
     _assignedAgents[orderId] = agent.name;
-    return advance(orderId); // Shipped -> Out for Delivery (persisted)
+    _orders[i] = previous.copyWith(status: MarketingOrderStatus.outForDelivery);
+    notifyListeners();
+    final error = await _api.outForDeliveryOrder(orderId, agentId: agent.id);
+    if (error != null) {
+      final j = _orders.indexWhere((o) => o.id == orderId);
+      if (j >= 0) _orders[j] = _orders[j].copyWith(status: previous.status);
+      if (previousAgent == null) {
+        _assignedAgents.remove(orderId);
+      } else {
+        _assignedAgents[orderId] = previousAgent;
+      }
+      notifyListeners();
+      return error;
+    }
+    await refresh();
+    return null;
   }
 
   /// Cancels an order as staff (marketing/admin) BEFORE delivery. The backend

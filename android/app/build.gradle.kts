@@ -66,6 +66,11 @@ android {
         }
     }
 
+    // Same JDK 17 lint crash as in ../build.gradle.kts.
+    lint {
+        disable += setOf("EasterEgg", "StopShip")
+    }
+
     buildTypes {
         release {
             signingConfig = if (hasReleaseKeystore) {

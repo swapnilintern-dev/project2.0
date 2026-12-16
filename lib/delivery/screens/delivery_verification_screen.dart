@@ -49,7 +49,11 @@ class _DeliveryVerificationScreenState
   _DeliveryPayMode _pay = _DeliveryPayMode.none;
 
   bool get _photoTaken => _photoBytes != null;
-  bool get _paymentCollected => _pay != _DeliveryPayMode.none;
+  /// Settled here (online / cash), or already paid online before delivery.
+  bool get _paymentCollected =>
+      _pay != _DeliveryPayMode.none || _alreadyPaid;
+  bool get _alreadyPaid =>
+      DeliveryController.instance.taskById(widget.taskId)?.paid ?? false;
 
   // ---------------------------------------------------------------------------
   // PAYMENT COLLECTION (delivery role)
@@ -540,7 +544,9 @@ class _DeliveryVerificationScreenState
           ),
           const SizedBox(height: 4),
           Text(
-            '${task.itemCount} items · COD ${formatRupees(task.codAmount)}',
+            task.paid
+                ? '${task.itemCount} items · Paid online'
+                : '${task.itemCount} items · COD ${formatRupees(task.codAmount)}',
             style: TextStyle(
               color: Colors.white.withValues(alpha: 0.85),
               fontSize: 12.5,
@@ -586,7 +592,7 @@ class _DeliveryVerificationScreenState
               ),
               const Spacer(),
               Text(
-                formatRupees(task.codAmount),
+                formatRupees(task.paid ? 0 : task.codAmount),
                 style: const TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.w800,
@@ -596,44 +602,47 @@ class _DeliveryVerificationScreenState
           ),
           const SizedBox(height: 12),
           _paymentStatusRow(),
-          const SizedBox(height: 14),
-          // Online options.
-          Row(
-            children: [
-              Expanded(
-                child: _payOption(
-                  icon: Icons.qr_code_2_rounded,
-                  label: 'Show QR',
-                  selected: _pay == _DeliveryPayMode.online,
-                  onTap: () => _showQrSheet(task),
+          // Already paid online: never offer to collect the money again.
+          if (!task.paid) ...[
+            const SizedBox(height: 14),
+            // Online options.
+            Row(
+              children: [
+                Expanded(
+                  child: _payOption(
+                    icon: Icons.qr_code_2_rounded,
+                    label: 'Show QR',
+                    selected: _pay == _DeliveryPayMode.online,
+                    onTap: () => _showQrSheet(task),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _payOption(
-                  icon: Icons.link_rounded,
-                  label: 'Payment link',
-                  selected: _pay == _DeliveryPayMode.online,
-                  onTap: () => _showLinkSheet(task),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _payOption(
+                    icon: Icons.link_rounded,
+                    label: 'Payment link',
+                    selected: _pay == _DeliveryPayMode.online,
+                    onTap: () => _showLinkSheet(task),
+                  ),
                 ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            // Cash fallback (full width so it reads as the alternative path).
+            _payOption(
+              icon: Icons.payments_outlined,
+              label: 'Collect cash (COD)',
+              selected: _pay == _DeliveryPayMode.cash,
+              onTap: () => _collectCash(task),
+              fullWidth: true,
+            ),
+            if (!_paymentCollected) ...[
+              const SizedBox(height: 10),
+              const Text(
+                'Tip: if the online payment fails, use Collect cash to proceed.',
+                style: TextStyle(fontSize: 11.5, color: AppColors.greyText),
               ),
             ],
-          ),
-          const SizedBox(height: 10),
-          // Cash fallback (full width so it reads as the alternative path).
-          _payOption(
-            icon: Icons.payments_outlined,
-            label: 'Collect cash (COD)',
-            selected: _pay == _DeliveryPayMode.cash,
-            onTap: () => _collectCash(task),
-            fullWidth: true,
-          ),
-          if (!_paymentCollected) ...[
-            const SizedBox(height: 10),
-            const Text(
-              'Tip: if the online payment fails, use Collect cash to proceed.',
-              style: TextStyle(fontSize: 11.5, color: AppColors.greyText),
-            ),
           ],
         ],
       ),
@@ -645,7 +654,7 @@ class _DeliveryVerificationScreenState
     final label = switch (_pay) {
       _DeliveryPayMode.online => 'Paid online',
       _DeliveryPayMode.cash => 'Cash collected',
-      _DeliveryPayMode.none => 'Not collected yet',
+      _DeliveryPayMode.none => _alreadyPaid ? 'Already paid online' : 'Not collected yet',
     };
     final color = collected ? AppColors.darkGreen : AppColors.greyText;
     return Container(

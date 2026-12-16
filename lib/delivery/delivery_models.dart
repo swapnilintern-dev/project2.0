@@ -97,6 +97,7 @@ class DeliveryTask {
     required this.turnInstruction,
     required this.etaMinutes,
     required this.routeDistanceKm,
+    this.paid = false,
   });
 
   final String id;
@@ -113,6 +114,10 @@ class DeliveryTask {
   final String turnInstruction;
   final int etaMinutes;
   final double routeDistanceKm;
+
+  /// The customer already paid online (server: paymentInfo.status is
+  /// "Completed"), so there is nothing to collect at the door.
+  final bool paid;
 
   DeliveryTask copyWith({
     DeliveryTaskStatus? status,
@@ -133,6 +138,7 @@ class DeliveryTask {
         turnInstruction: turnInstruction,
         etaMinutes: etaMinutes,
         routeDistanceKm: routeDistanceKm,
+        paid: paid,
       );
 
   /// Builds a delivery task from a backend order (GET /all-orders shape). The
@@ -180,6 +186,8 @@ class DeliveryTask {
       turnInstruction: '',
       etaMinutes: 0,
       routeDistanceKm: 0,
+      paid: j['paymentInfo'] is Map &&
+          (j['paymentInfo'] as Map)['status'] == 'Completed',
     );
   }
 }
@@ -214,12 +222,13 @@ class DeliveredRecord {
     for (final it in itemsRaw.whereType<Map>()) {
       count += (it['quantity'] as num?)?.toInt() ?? 0;
     }
-    // The backend doesn't stamp deliveredAt, so the order's updatedAt (last
-    // change = the delivered status update) is the best available timestamp.
-    final date =
-        DateTime.tryParse((j['updatedAt'] ?? j['createdAt'] ?? '').toString())
-                ?.toLocal() ??
-            DateTime.now();
+    // The server stamps deliveredAt; orders delivered before that field existed
+    // fall back to updatedAt (last change = the delivered status update).
+    final date = DateTime.tryParse(
+                (j['deliveredAt'] ?? j['updatedAt'] ?? j['createdAt'] ?? '')
+                    .toString())
+            ?.toLocal() ??
+        DateTime.now();
     return DeliveredRecord(
       id: (j['_id'] ?? '').toString(),
       buyer: (user['store_name'] ?? user['contact_person_name'] ?? 'Customer')

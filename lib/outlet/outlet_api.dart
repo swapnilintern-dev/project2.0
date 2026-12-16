@@ -207,7 +207,9 @@ class OutletApi {
           packSize: (p['packInfo'] ?? '').toString(),
           category: (p['category'] ?? '').toString(),
           price: _num(p['price']),
-          qtyAvailable: _int(row['quantity']),
+          // What billing can actually sell: the server leaves expired lots
+          // out of `sellable_quantity`. Older servers only send `quantity`.
+          qtyAvailable: _int(row['sellable_quantity'] ?? row['quantity']),
           // This endpoint only ever returns the outlet's OWN rows — there is no
           // district-stock endpoint yet, so nothing here is read-only.
           isOwnOutlet: true,
