@@ -2,26 +2,33 @@ import 'package:flutter/material.dart';
 
 import '../../customer/customer_widgets.dart' show formatRupees;
 import '../../vendor_registration_screen.dart' show AppColors;
+import '../../theme/app_theme.dart' show AppPalette;
 import '../delivery_models.dart';
 
 class TaskCard extends StatelessWidget {
   const TaskCard({
     super.key,
     required this.task,
-    required this.onNavigate,
-    required this.onStartDelivery,
+    required this.onAction,
+    this.busy = false,
   });
 
   final DeliveryTask task;
-  final VoidCallback onNavigate;
-  final VoidCallback? onStartDelivery;
+
+  /// Advances the task (Pick Up for Shipped, Start Delivery for Out for
+  /// Delivery). Null disables the button.
+  final VoidCallback? onAction;
+
+  /// True while a backend call for this task is in flight.
+  final bool busy;
 
   @override
   Widget build(BuildContext context) {
     final isActive = task.status == DeliveryTaskStatus.active;
+    final actionLabel = task.status.actionLabel;
     final tagColor = switch (task.status) {
       DeliveryTaskStatus.active => AppColors.primary,
-      DeliveryTaskStatus.next => const Color(0xFF3B82F6),
+      DeliveryTaskStatus.next => AppPalette.info,
       DeliveryTaskStatus.queued => AppColors.greyText,
       DeliveryTaskStatus.completed => AppColors.darkGreen,
     };
@@ -109,56 +116,45 @@ class TaskCard extends StatelessWidget {
           const SizedBox(height: 12),
           Row(
             children: [
-              _meta(Icons.near_me_outlined, '${task.distanceKm} km', isActive),
-              const SizedBox(width: 14),
+              // Distance/ETA aren't tracked by the backend — show item + COD.
               _meta(Icons.inventory_2_outlined, '${task.itemCount} items',
                   isActive),
               const SizedBox(width: 14),
               _meta(Icons.payments_outlined,
-                  'COD ${formatRupees(task.codAmount)}', isActive),
+                  task.paid
+                      ? 'Paid online'
+                      : 'COD ${formatRupees(task.codAmount)}',
+                  isActive),
             ],
           ),
-          if (isActive) ...[
+          if (actionLabel != null) ...[
             const SizedBox(height: 16),
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: onNavigate,
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      side: const BorderSide(color: Colors.white70),
-                      minimumSize: const Size(0, 44),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    child: const Text(
-                      'Navigate',
-                      style: TextStyle(fontWeight: FontWeight.w700),
-                    ),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton(
+                onPressed: busy ? null : onAction,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor:
+                      isActive ? Colors.white : AppColors.primary,
+                  foregroundColor:
+                      isActive ? AppColors.darkGreen : Colors.white,
+                  elevation: 0,
+                  minimumSize: const Size(0, 44),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
                   ),
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: ElevatedButton(
-                    onPressed: onStartDelivery,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: AppColors.darkGreen,
-                      elevation: 0,
-                      minimumSize: const Size(0, 44),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
+                child: busy
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : Text(
+                        actionLabel,
+                        style: const TextStyle(fontWeight: FontWeight.w800),
                       ),
-                    ),
-                    child: const Text(
-                      'Start Delivery',
-                      style: TextStyle(fontWeight: FontWeight.w800),
-                    ),
-                  ),
-                ),
-              ],
+              ),
             ),
           ],
         ],

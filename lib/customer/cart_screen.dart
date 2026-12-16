@@ -10,6 +10,7 @@
 import 'package:flutter/material.dart';
 
 import '../vendor_registration_screen.dart' show AppColors;
+import '../theme/app_theme.dart' show AppShadows;
 import 'customer_controllers.dart';
 import 'customer_models.dart';
 import 'customer_widgets.dart';
@@ -27,6 +28,9 @@ class CartScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Retry loading the saved server cart (no-op once hydrated) — covers the
+    // case where the shell opened offline and the user lands here later.
+    CartController.instance.hydrateFromServer();
     final body = ListenableBuilder(
       listenable: CartController.instance,
       builder: (context, _) {
@@ -130,6 +134,24 @@ class _CartLine extends StatelessWidget {
 
   final CartItem item;
 
+  /// The stock warning for this line, or null when there is nothing to say.
+  /// Two different problems, in order of seriousness:
+  ///   • the line is ALREADY above the stock — it ran down after the item was
+  ///     added, and the vendor must lower it before this order can go through
+  ///   • the medicine is merely running low
+  /// Live figures come from the catalogue, not the snapshot on the cart line.
+  String? _liveStockNote(Product p) {
+    final left = CartController.instance.availableStockFor(p.id, fallback: p);
+    if (left == null) return null;
+    if (item.quantity > left) {
+      return left == 0
+          ? 'Out of stock — remove to continue'
+          : 'Only $left left — reduce the quantity';
+    }
+    if (left < kLowStockThreshold) return 'Low stock — only $left left';
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = item.product;
@@ -155,6 +177,7 @@ class _CartLine extends StatelessWidget {
           color: Colors.white,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(color: AppColors.border),
+          boxShadow: AppShadows.card,
         ),
         child: Row(
           children: [
@@ -175,6 +198,28 @@ class _CartLine extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                           fontSize: 12, color: AppColors.greyText)),
+                  // Warn right where the vendor is about to check out. Reads
+                  // from the live catalogue, so a medicine that ran low while
+                  // sitting in the cart still says so.
+                  if (_liveStockNote(p) case final note?) ...[
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        const Icon(Icons.warning_amber_rounded,
+                            size: 13, color: kLowStockAmber),
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: Text(note,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: kLowStockAmber)),
+                        ),
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   Row(
                     children: [
@@ -187,9 +232,27 @@ class _CartLine extends StatelessWidget {
                       QuantityStepper(
                         quantity: item.quantity,
                         min: 1,
+                        // Stop the stepper AT the stock, so "+" simply stops
+                        // responding at the last available unit instead of
+                        // letting the vendor tap on into a quantity that
+                        // cannot be supplied.
+                        max: CartController.instance
+                            .availableStockFor(p.id, fallback: p),
                         compact: true,
-                        onChanged: (q) =>
-                            CartController.instance.setQuantity(p.id, q),
+                        onChanged: (q) {
+                          final applied =
+                              CartController.instance.setQuantity(p.id, q);
+                          // The cap bit (or stock dropped under the line while
+                          // it sat in the cart) — say so rather than silently
+                          // snapping the number back.
+                          if (applied < q) {
+                            showAppSnack(
+                              context,
+                              'Only $applied left in stock for ${p.title}',
+                              success: false,
+                            );
+                          }
+                        },
                       ),
                     ],
                   ),
@@ -212,6 +275,13 @@ class _CouponField extends StatefulWidget {
 
 class _CouponFieldState extends State<_CouponField> {
   final _controller = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    // Load active coupons from the backend so applyCoupon validates real codes.
+    CartController.instance.loadCoupons();
+  }
 
   @override
   void dispose() {
@@ -278,6 +348,7 @@ class _CouponFieldState extends State<_CouponField> {
             color: Colors.white,
             borderRadius: BorderRadius.circular(12),
             border: Border.all(color: AppColors.border),
+            boxShadow: AppShadows.card,
           ),
           child: Row(
             children: [
@@ -289,7 +360,7 @@ class _CouponFieldState extends State<_CouponField> {
                   controller: _controller,
                   textCapitalization: TextCapitalization.characters,
                   decoration: const InputDecoration(
-                    hintText: 'Enter coupon code (e.g. BULK20)',
+                    hintText: 'Enter coupon code',
                     hintStyle: TextStyle(fontSize: 13, color: AppColors.greyText),
                     border: InputBorder.none,
                   ),
@@ -323,6 +394,7 @@ class _OrderSummary extends StatelessWidget {
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: AppColors.border),
+        boxShadow: AppShadows.card,
       ),
       child: Column(
         children: [
@@ -343,7 +415,7 @@ class _OrderSummary extends StatelessWidget {
                   ? 'FREE'
                   : formatRupees(cart.deliveryFee, decimals: true),
               free: cart.deliveryFee == 0),
-          _row('GST (12%)', formatRupees(cart.gst, decimals: true)),
+          _row('GST', 'Included in price'),
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 10),
             child: Divider(color: AppColors.border, height: 1),
@@ -416,9 +488,28 @@ class _CheckoutBar extends StatelessWidget {
               child: PrimaryButton(
                 label: 'Proceed to Checkout',
                 icon: Icons.arrow_forward,
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const CheckoutScreen()),
-                ),
+                onPressed: () {
+                  // Last check before the order is built. A line can be over
+                  // stock without the vendor having done anything wrong (stock
+                  // fell while the cart sat open), so name the medicine and let
+                  // them fix it rather than failing later at the server.
+                  final over = cart.overStockedLines;
+                  if (over.isNotEmpty) {
+                    final first = over.first.product.title;
+                    showAppSnack(
+                      context,
+                      over.length == 1
+                          ? 'Not enough stock for $first — reduce the quantity'
+                          : 'Not enough stock for $first and '
+                              '${over.length - 1} more — reduce the quantities',
+                      success: false,
+                    );
+                    return;
+                  }
+                  Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const CheckoutScreen()),
+                  );
+                },
               ),
             ),
           ],

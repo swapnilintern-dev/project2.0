@@ -7,13 +7,22 @@
 // =============================================================================
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import '../vendor_registration_screen.dart' show AppColors;
+import '../services/auth_service.dart';
+import '../shared/support_contact.dart';
+import '../theme/app_theme.dart' show AppShadows;
+import '../account_deletion/account_deletion_controller.dart';
+import '../account_deletion/privacy_security_screen.dart';
 import 'customer_controllers.dart';
-import 'customer_widgets.dart';
+import 'customer_widgets.dart' show showAppSnack;
 import 'orders_screen.dart';
 import 'addresses_screen.dart';
 import 'saved_items_screen.dart';
+import 'about_us_screen.dart';
+import '../notifications/notifications_screen.dart';
+import '../notifications/user_inbox_controller.dart';
 
 class ProfileScreen extends StatelessWidget {
   const ProfileScreen({super.key, this.embedded = false, this.onLogout});
@@ -23,8 +32,42 @@ class ProfileScreen extends StatelessWidget {
   /// Invoked when the user confirms logout (the shell wires this to sign-out).
   final VoidCallback? onLogout;
 
+  /// Real display name when the backend provides one (see AuthService.storeName);
+  /// a neutral, non-fake label otherwise.
+  String get _displayName => AuthService.storeName ?? 'VS Arogya Buyer';
+
+  /// The real mobile number the user signed in with.
+  String get _displayPhone =>
+      (AuthService.phone == null || AuthService.phone!.isEmpty)
+          ? '—'
+          : AuthService.phone!;
+
+  /// Two-letter initials from the display name.
+  String get _initials {
+    final parts = _displayName
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return '?';
+    if (parts.length == 1) {
+      final p = parts.first;
+      return p.substring(0, p.length >= 2 ? 2 : 1).toUpperCase();
+    }
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+
   @override
   Widget build(BuildContext context) {
+    // The Notifications row's subtitle carries the live unread count, so the
+    // screen has to repaint when the inbox changes.
+    return ListenableBuilder(
+      listenable: UserInboxController.instance,
+      builder: (context, _) => _body(context),
+    );
+  }
+
+  Widget _body(BuildContext context) {
     final content = ListView(
       padding: EdgeInsets.zero,
       physics: const BouncingScrollPhysics(),
@@ -54,39 +97,60 @@ class ProfileScreen extends StatelessWidget {
             subtitle: 'Your wishlist',
             onTap: () => Navigator.of(context).push(
                 MaterialPageRoute(builder: (_) => const SavedItemsScreen())),
-          ),
-          _Tile(
-            icon: Icons.credit_card_outlined,
-            title: 'Payment Methods',
-            subtitle: 'Cards, UPI & wallet',
-            onTap: () => showAppSnack(context, 'Payment methods coming soon'),
-          ),
+          ),/////PAYMENTS METHOD
+          /////
+          
         ]),
         _group(context, [
           _Tile(
+            icon: Icons.privacy_tip_outlined,
+            title: 'Privacy & Security',
+            subtitle: 'Account & data controls',
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => PrivacySecurityScreen(
+                  role: DeletionRole.vendor,
+                  userName: _displayName,
+                  contact: _displayPhone,
+                ),
+              ),
+            ),
+          ),
+          // Live feed from the backend (per-user inbox). The subtitle doubles as
+          // the unread indicator; the enclosing group is wrapped in a
+          // ListenableBuilder (see _group) so the count stays current.
+          _Tile(
             icon: Icons.notifications_none,
             title: 'Notifications',
-            subtitle: 'Order & offer alerts',
-            onTap: () => showAppSnack(context, 'Notification settings'),
+            subtitle: UserInboxController.instance.unread > 0
+                ? '${UserInboxController.instance.unread} unread'
+                : 'Order & account updates',
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const NotificationsScreen()),
+            ),
           ),
+          ///// SUPPORT TILE
           _Tile(
             icon: Icons.headset_mic_outlined,
             title: 'Support',
             subtitle: 'Help & contact us',
-            onTap: () => showAppSnack(context, 'Opening support'),
+           onTap: () => _showSupportCard(context),
           ),
           _Tile(
-            icon: Icons.info_outline,
-            title: 'About',
-            subtitle: 'MediCaPlus v1.0.0',
-            onTap: () => showAboutDialog(
-              context: context,
-              applicationName: 'MediCaPlus',
-              applicationVersion: '1.0.0',
-              applicationLegalese: '© 2026 MediCaPlus',
-            ),
-          ),
+  icon: Icons.info_outline,
+  title: 'About Us',
+  subtitle: 'Learn more about VS Arogya',
+  onTap: () {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const AboutUsScreen(),
+      ),
+    );
+  },
+),
         ]),
+        
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
           child: OutlinedButton.icon(
@@ -137,9 +201,9 @@ class ProfileScreen extends StatelessWidget {
                 border: Border.all(
                     color: Colors.white.withValues(alpha: 0.5), width: 1.5),
               ),
-              child: const Center(
-                child: Text('AP',
-                    style: TextStyle(
+              child: Center(
+                child: Text(_initials,
+                    style: const TextStyle(
                         color: Colors.white,
                         fontSize: 22,
                         fontWeight: FontWeight.w800)),
@@ -150,13 +214,13 @@ class ProfileScreen extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('Apollo Pharmacy',
-                      style: TextStyle(
+                  Text(_displayName,
+                      style: const TextStyle(
                           color: Colors.white,
                           fontSize: 18,
                           fontWeight: FontWeight.w800)),
                   const SizedBox(height: 2),
-                  Text('+91 98765 43210',
+                  Text(_displayPhone,
                       style: TextStyle(
                           color: Colors.white.withValues(alpha: 0.9),
                           fontSize: 13)),
@@ -188,21 +252,30 @@ class ProfileScreen extends StatelessWidget {
       listenable:
           Listenable.merge([OrdersController.instance, WishlistController.instance]),
       builder: (context, _) {
-        OrdersController.instance.ensureSeeded();
-        final orders = OrdersController.instance.orders.length;
+        final orderList = OrdersController.instance.orders;
+        final orders = orderList.length;
         final saved = WishlistController.instance.count;
+        // Real lifetime spend = sum of the user's actual order totals.
+        final spent = orderList.fold<double>(0, (sum, o) => sum + o.total);
         return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Row(
             children: [
               _stat('$orders', 'Orders'),
               _stat('$saved', 'Saved'),
-              _stat('₹12.4k', 'Spent'),
+              _stat(_formatSpent(spent), 'Spent'),
             ],
           ),
         );
       },
     );
+  }
+
+  /// Compact rupee formatting for the lifetime-spend stat (₹0, ₹950, ₹12.4k).
+  String _formatSpent(double v) {
+    if (v >= 100000) return '₹${(v / 100000).toStringAsFixed(1)}L';
+    if (v >= 1000) return '₹${(v / 1000).toStringAsFixed(1)}k';
+    return '₹${v.round()}';
   }
 
   Widget _stat(String value, String label) {
@@ -214,6 +287,7 @@ class ProfileScreen extends StatelessWidget {
           color: Colors.white,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: AppColors.border),
+          boxShadow: AppShadows.card,
         ),
         child: Column(
           children: [
@@ -232,6 +306,8 @@ class ProfileScreen extends StatelessWidget {
     );
   }
 
+  /// Wrapped so a change in the unread count repaints the Notifications row's
+  /// subtitle without the whole profile screen being rebuilt by hand.
   Widget _group(BuildContext context, List<_Tile> tiles) {
     // The white fill lives on the Material (not an outer DecoratedBox) so the
     // ListTiles can paint their ink splashes on their nearest Material ancestor.
@@ -258,9 +334,10 @@ class ProfileScreen extends StatelessWidget {
   }
 
   void _confirmLogout(BuildContext context) {
-    showDialog<void>(
+    // Adaptive: native Cupertino alert on iOS, Material dialog on Android.
+    showAdaptiveDialog<void>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
+      builder: (dialogContext) => AlertDialog.adaptive(
         title: const Text('Logout'),
         content: const Text('Are you sure you want to log out?'),
         actions: [
@@ -268,6 +345,7 @@ class ProfileScreen extends StatelessWidget {
             onPressed: () => Navigator.of(dialogContext).pop(),
             child: const Text('Cancel'),
           ),
+          ///LOGOUT BUTTON OF CUSTOMER
           TextButton(
             onPressed: () {
               Navigator.of(dialogContext).pop();
@@ -320,4 +398,89 @@ class _Tile extends StatelessWidget {
       trailing: const Icon(Icons.chevron_right, color: AppColors.greyText),
     );
   }
+}
+void _showSupportCard(BuildContext context) {
+  showModalBottomSheet(
+    context: context,
+    isScrollControlled: true,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(
+        top: Radius.circular(24),
+      ),
+    ),
+    builder: (context) {
+      // The card is ~570pt tall at the 1.3x text cap. That fits a portrait
+      // iPhone, but Info.plist allows landscape, where the sheet has ~375pt to
+      // work with — as a bare Column it overflowed instead of scrolling.
+      // SafeArea keeps the Contact Us button clear of the home indicator.
+      return SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'Support & Contact',
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+
+            const SizedBox(height: 20),
+            // Real details from lib/shared/support_contact.dart. Tap copies.
+            ListTile(
+              leading: const Icon(Icons.phone),
+              title: const Text(SupportContact.phone),
+              subtitle: const Text('Customer Support · tap to copy'),
+              onTap: () => _copySupport(
+                  context, SupportContact.phone, 'Phone number copied'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.email_outlined),
+              title: const Text(SupportContact.email),
+              subtitle: const Text('Email Support · tap to copy'),
+              onTap: () =>
+                  _copySupport(context, SupportContact.email, 'Email copied'),
+            ),
+
+            Card(
+  child: ListTile(
+    leading: const Icon(
+      Icons.location_on,
+      color: Colors.green,
+    ),
+    title: const Text(
+      'VS Arogya Meda Pvt Ltd',
+      style: TextStyle(
+        fontWeight: FontWeight.bold,
+      ),
+    ),
+    subtitle: const Text(
+      'Darbhanga, Bihar, India\n\n'
+      'Flat No. - D3, First Floor, Block B,\n'
+      'S. K. Residency, Road No.- 4, Bariatu Housing Colony,\n'
+      'District: Ranchi,\n'
+      'State: Jharkhand (India) - 834009',
+    ),
+  ),
+ ),
+
+            const SizedBox(height: 20),
+          ],
+        ),
+        ),
+      );
+    },
+  );
+}
+/// Copies a support channel and confirms it. The sheet is closed first so the
+/// confirmation is visible (a SnackBar renders beneath a bottom sheet).
+Future<void> _copySupport(
+    BuildContext context, String value, String message) async {
+  await Clipboard.setData(ClipboardData(text: value));
+  if (!context.mounted) return;
+  Navigator.pop(context);
+  showAppSnack(context, message);
 }

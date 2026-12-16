@@ -9,11 +9,17 @@
 import 'package:flutter/material.dart';
 
 import '../vendor_registration_screen.dart' show AppColors;
+import '../services/auth_service.dart';
+import '../theme/app_theme.dart' show AppShadows;
+import '../services/live_refresh.dart';
 import '../customer/customer_widgets.dart'
     show formatRupees, showAppSnack, EmptyState;
 import 'marketing_controllers.dart';
 import 'marketing_models.dart';
+import 'assign_agent_sheet.dart';
+import 'manual_order_screen.dart';
 import 'order_details_screen.dart';
+import '../shared/short_id.dart';
 
 class MarketingOrdersScreen extends StatefulWidget {
   const MarketingOrdersScreen({super.key});
@@ -22,15 +28,57 @@ class MarketingOrdersScreen extends StatefulWidget {
   State<MarketingOrdersScreen> createState() => _MarketingOrdersScreenState();
 }
 
-class _MarketingOrdersScreenState extends State<MarketingOrdersScreen> {
+class _MarketingOrdersScreenState extends State<MarketingOrdersScreen>
+    with LiveRefreshMixin {
   MarketingOrderStatus _filter = MarketingOrderStatus.pending;
   String _query = '';
 
   MarketingOrdersController get _controller => MarketingOrdersController.instance;
 
   @override
+  void initState() {
+    super.initState();
+    // Keep the pipeline live so new orders + status changes surface on their
+    // own (GET /all-orders), matching what the customer sees.
+    startLiveRefresh();
+  }
+
+  @override
+  void dispose() {
+    stopLiveRefresh();
+    super.dispose();
+  }
+
+  @override
+  Future<void> onLiveRefresh() => _controller.refresh();
+
+  /// Opens the manual-order flow (vendor phoned the order in). On success the
+  /// pipeline refreshes so the new Pending order appears immediately.
+  Future<void> _createManualOrder() async {
+    final created = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => const ManualOrderScreen()),
+    );
+    if (created == true && mounted) {
+      showAppSnack(context, 'Manual order created — it is now Pending review',
+          success: true);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return SafeArea(
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      // Entry point for phone orders: marketing creates the order on the
+      // vendor's behalf. Visible only inside the Marketing role's shell.
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _createManualOrder,
+        backgroundColor: AppColors.primary,
+        foregroundColor: Colors.white,
+        icon: const Icon(Icons.add_shopping_cart_rounded),
+        label: const Text('Create Manual Order',
+            style: TextStyle(fontWeight: FontWeight.w700)),
+      ),
+      body: SafeArea(
       child: Column(
         children: [
           _header(),
@@ -48,6 +96,9 @@ class _MarketingOrdersScreenState extends State<MarketingOrdersScreen> {
                           o.buyer.toLowerCase().contains(q))
                       .toList();
                 }
+                if (!_controller.isLoaded && orders.isEmpty) {
+                  return const Center(child: CircularProgressIndicator());
+                }
                 if (orders.isEmpty) {
                   return EmptyState(
                     icon: Icons.inbox_outlined,
@@ -57,14 +108,18 @@ class _MarketingOrdersScreenState extends State<MarketingOrdersScreen> {
                         : 'No orders match "$_query".',
                   );
                 }
-                return ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-                  itemCount: orders.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 12),
-                  itemBuilder: (context, i) => _OrderCard(
-                    order: orders[i],
-                    onAction: () => _onAction(orders[i]),
-                    onDetails: () => _onDetails(orders[i]),
+                return RefreshIndicator(
+                  onRefresh: _controller.refresh,
+                  child: ListView.separated(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                    itemCount: orders.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 12),
+                    itemBuilder: (context, i) => _OrderCard(
+                      order: orders[i],
+                      onAction: () => _onAction(orders[i]),
+                      onDetails: () => _onDetails(orders[i]),
+                    ),
                   ),
                 );
               },
@@ -72,13 +127,33 @@ class _MarketingOrdersScreenState extends State<MarketingOrdersScreen> {
           ),
         ],
       ),
+      ),
     );
   }
 
-  void _onAction(MarketingOrder order) {
+  Future<void> _onAction(MarketingOrder order) async {
+    // Moving Shipped -> Out for Delivery requires picking a real delivery agent.
+    if (order.status.next == MarketingOrderStatus.outForDelivery) {
+      final agent = await showAssignAgentSheet(context, order);
+      if (agent == null || !mounted) return;
+      final err = await _controller.assignAgent(order.id, agent);
+      if (!mounted) return;
+      if (err != null) {
+        showAppSnack(context, err, success: false);
+      } else {
+        showAppSnack(context, 'Assigned to ${agent.name} · Out for Delivery');
+      }
+      return;
+    }
     final next = order.status.next;
-    _controller.advance(order.id);
-    if (next != null) {
+    if (next == null) return;
+    // Awaited so a server rejection (e.g. "Insufficient stock for <product>:
+    // available X, ordered Y" on Accept) is shown and the card rolls back.
+    final err = await _controller.advance(order.id);
+    if (!mounted) return;
+    if (err != null) {
+      showAppSnack(context, err, success: false);
+    } else {
       showAppSnack(context, 'Order ${order.id} moved to ${next.label}');
     }
   }
@@ -105,51 +180,39 @@ class _MarketingOrdersScreenState extends State<MarketingOrdersScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('MedSupply Co.',
-              style: TextStyle(color: Colors.white70, fontSize: 12)),
-          const SizedBox(height: 2),
-          const Text('Orders',
-              style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 24,
-                  fontWeight: FontWeight.w800)),
-          const SizedBox(height: 14),
-          Row(
+          // Real store/company name from the session; hidden when unknown.
+          if (AuthService.storeName != null) ...[
+            Text(AuthService.storeName!,
+                style: const TextStyle(color: Colors.white70, fontSize: 12)),
+            const SizedBox(height: 2),
+          ],
+          const Row(
             children: [
-              Expanded(
-                child: TextField(
-                  onChanged: (v) => setState(() => _query = v),
-                  decoration: InputDecoration(
-                    hintText: 'Search order ID, buyer…',
-                    prefixIcon: const Icon(Icons.search, size: 20),
-                    isDense: true,
-                    filled: true,
-                    fillColor: Colors.white,
-                    contentPadding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide.none,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Container(
-                height: 46,
-                width: 46,
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: IconButton(
-                  onPressed: () =>
-                      showAppSnack(context, 'Filters coming soon', success: true),
-                  icon: const Icon(Icons.tune, color: Colors.white),
-                  tooltip: 'Filter',
-                ),
-              ),
+              Text('Orders',
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 24,
+                      fontWeight: FontWeight.w800)),
             ],
+          ),
+          const SizedBox(height: 14),
+          // Search field. (The non-functional "Filters coming soon" button was
+          // removed — the status tabs below already filter the pipeline.)
+          TextField(
+            onChanged: (v) => setState(() => _query = v),
+            decoration: InputDecoration(
+              hintText: 'Search order ID, buyer…',
+              prefixIcon: const Icon(Icons.search, size: 20),
+              isDense: true,
+              filled: true,
+              fillColor: Colors.white,
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide.none,
+              ),
+            ),
           ),
         ],
       ),
@@ -245,19 +308,29 @@ class _OrderCard extends StatelessWidget {
           color: order.urgent ? AppColors.error : AppColors.border,
           width: order.urgent ? 1.4 : 1,
         ),
+        boxShadow: AppShadows.card,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Text('#${order.id}',
-                  style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontSize: 14,
-                      color: AppColors.darkText)),
+              // Long ObjectId + up to three pills + a Spacer that can only
+              // hand out leftover space: this row had none left and overflowed.
+              Flexible(
+                child: Text('#${shortId(order.id)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 14,
+                        color: AppColors.darkText)),
+              ),
               const SizedBox(width: 8),
               if (order.urgent) _pill('Urgent', AppColors.error),
+              // Audit badge: this order was keyed in by marketing on the
+              // vendor's behalf (phone order).
+              if (order.isManual) _pill('Manual', MarketingColors.blue),
               const Spacer(),
               if (order.isNew)
                 _pill('New', MarketingColors.orange)
@@ -298,6 +371,7 @@ class _OrderCard extends StatelessWidget {
               ),
             ],
           ),
+          _assignedAgentLine(),
           const SizedBox(height: 12),
           Row(
             children: [
@@ -352,4 +426,29 @@ class _OrderCard extends StatelessWidget {
             style: TextStyle(
                 fontSize: 10, fontWeight: FontWeight.w800, color: color)),
       );
+
+  /// A "Delivery agent: X" line, shown once an agent has been assigned.
+  Widget _assignedAgentLine() {
+    final agent = MarketingOrdersController.instance.assignedAgentFor(order.id);
+    if (agent == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Row(
+        children: [
+          const Icon(Icons.two_wheeler_outlined,
+              size: 15, color: MarketingColors.blue),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text('Delivery agent: $agent',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: MarketingColors.blue)),
+          ),
+        ],
+      ),
+    );
+  }
 }

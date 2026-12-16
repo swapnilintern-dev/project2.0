@@ -9,15 +9,33 @@
 import 'package:flutter/material.dart';
 
 import '../vendor_registration_screen.dart' show AppColors;
+import '../theme/app_theme.dart' show AppShadows;
 import 'customer_controllers.dart';
 import 'customer_models.dart';
 import 'customer_widgets.dart';
 
-class AddressesScreen extends StatelessWidget {
+class AddressesScreen extends StatefulWidget {
   const AddressesScreen({super.key, this.selectMode = false});
 
   /// When true, tapping a card returns it to the previous route.
   final bool selectMode;
+
+  @override
+  State<AddressesScreen> createState() => _AddressesScreenState();
+}
+
+class _AddressesScreenState extends State<AddressesScreen> {
+  @override
+  void initState() {
+    super.initState();
+    // The saved address book lives on the user's backend account — load it.
+    AddressController.instance.hydrate();
+    // Past-order addresses supplement the saved list (via syncFromOrders), so
+    // make sure orders are loaded too.
+    if (!OrdersController.instance.isLoaded) {
+      OrdersController.instance.refresh();
+    }
+  }
 
   Future<void> _openForm(BuildContext context, {Address? existing}) async {
     final result = await showModalBottomSheet<Address>(
@@ -36,6 +54,7 @@ class AddressesScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final selectMode = widget.selectMode;
     return Scaffold(
       backgroundColor: AppColors.pageBg,
       appBar: AppBar(
@@ -124,6 +143,7 @@ class _AddressCard extends StatelessWidget {
             color: address.isDefault ? AppColors.primary : AppColors.border,
             width: address.isDefault ? 1.5 : 1,
           ),
+          boxShadow: AppShadows.card,
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,

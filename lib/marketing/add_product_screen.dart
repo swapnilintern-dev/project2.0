@@ -10,9 +10,13 @@
 import 'package:flutter/material.dart';
 
 import '../vendor_registration_screen.dart' show AppColors;
+import '../theme/app_theme.dart' show AppShadows;
 import '../customer/customer_widgets.dart' show showAppSnack;
+import '../widgets/expiry_alert.dart';
+import 'batch_manager.dart';
 import 'marketing_controllers.dart';
 import 'marketing_models.dart';
+import 'product_media_editor.dart';
 
 class AddMedicineScreen extends StatefulWidget {
   const AddMedicineScreen({super.key, this.existing});
@@ -35,16 +39,36 @@ class _AddMedicineScreenState extends State<AddMedicineScreen> {
   late final TextEditingController _description;
   late final TextEditingController _mrp;
   late final TextEditingController _packOf;
+  late final TextEditingController _packInfo;
   late final TextEditingController _hsn;
   late final TextEditingController _gst;
   late final TextEditingController _discount;
   late final TextEditingController _sell;
   late final TextEditingController _stock;
   late final TextEditingController _lowThreshold;
+  late final TextEditingController _batch;
+  // Medicine information (shown under the name on the product page).
+  late final TextEditingController _composition;
+  late final TextEditingController _uses;
+  late final TextEditingController _storage;
+  late final TextEditingController _sideEffects; // one side effect per line
+  late final TextEditingController _precautions;
+  late final TextEditingController _directions;
 
   late String _category;
-  late bool _prescriptionRequired;
   late bool _active;
+
+  /// The selected batch expiry date (mandatory). Null until picked.
+  DateTime? _expiry;
+
+  /// Set true once the form is submitted, so the expiry picker can show its
+  /// "required" error inline the same way the TextFormFields do.
+  bool _submitted = false;
+
+  /// Owns the image + video selection (see [ProductMediaEditor]).
+  late final ProductMediaController _media;
+  bool _saving = false;
+  double _progress = 0;
 
   bool get _isEdit => widget.existing != null;
 
@@ -52,6 +76,7 @@ class _AddMedicineScreenState extends State<AddMedicineScreen> {
   void initState() {
     super.initState();
     final e = widget.existing;
+    _media = ProductMediaController(existing: e);
     _name = TextEditingController(text: e?.name ?? '');
     _code = TextEditingController(text: e?.code ?? '');
     _brand = TextEditingController(text: e?.brand ?? '');
@@ -60,14 +85,30 @@ class _AddMedicineScreenState extends State<AddMedicineScreen> {
     _description = TextEditingController(text: e?.description ?? '');
     _mrp = TextEditingController(text: e?.mrp?.toString() ?? '');
     _packOf = TextEditingController(text: (e?.packOf ?? 1).toString());
+    _packInfo = TextEditingController(text: e?.packInfo ?? '');
     _hsn = TextEditingController(text: e?.hsnCode ?? '');
     _gst = TextEditingController(text: (e?.gstPercent ?? 5).toString());
     _discount = TextEditingController(text: (e?.discountPercent ?? 0).toString());
     _sell = TextEditingController(text: e?.price.toString() ?? '');
     _stock = TextEditingController(text: e?.stock.toString() ?? '');
     _lowThreshold = TextEditingController(text: (e?.lowThreshold ?? 10).toString());
-    _category = e?.category ?? 'Others';
-    _prescriptionRequired = e?.prescriptionRequired ?? false;
+    _batch = TextEditingController(text: e?.batchNo ?? '');
+    _composition = TextEditingController(text: e?.composition ?? '');
+    _uses = TextEditingController(text: e?.uses ?? '');
+    _storage = TextEditingController(text: e?.storage ?? '');
+    _sideEffects =
+        TextEditingController(text: (e?.sideEffects ?? const []).join('\n'));
+    _precautions = TextEditingController(text: e?.precautions ?? '');
+    _directions = TextEditingController(text: e?.directions ?? '');
+    _expiry = e?.expiryDate;
+    // Always start on a category that exists in the (3-item) list, so the
+    // dropdown never gets a value with no matching item.
+    final existingCategory = e?.category;
+    _category =
+        (existingCategory != null &&
+            kMedicineCategories.contains(existingCategory))
+        ? existingCategory
+        : kMedicineCategories.first;
     _active = e?.active ?? true;
   }
 
@@ -75,10 +116,13 @@ class _AddMedicineScreenState extends State<AddMedicineScreen> {
   void dispose() {
     for (final c in [
       _name, _code, _brand, _manufacturer, _marketedBy, _description,
-      _mrp, _packOf, _hsn, _gst, _discount, _sell, _stock, _lowThreshold,
+      _mrp, _packOf, _packInfo, _hsn, _gst, _discount, _sell, _stock, _lowThreshold,
+      _batch, _composition, _uses, _storage, _sideEffects, _precautions,
+      _directions,
     ]) {
       c.dispose();
     }
+    _media.dispose();
     super.dispose();
   }
 
@@ -100,6 +144,14 @@ class _AddMedicineScreenState extends State<AddMedicineScreen> {
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
           children: [
             _introCard(),
+            if (_isEdit && (widget.existing?.isExpiringSoon ?? false)) ...[
+              const SizedBox(height: 12),
+              const ExpiryAlertBanner(),
+            ],
+            const SizedBox(height: 16),
+            _sectionHeader(Icons.perm_media_outlined, 'Product Media'),
+            const SizedBox(height: 8),
+            ProductMediaEditor(controller: _media),
             const SizedBox(height: 16),
             _sectionHeader(Icons.info_outline, 'Basic Details'),
             const SizedBox(height: 8),
@@ -153,6 +205,68 @@ class _AddMedicineScreenState extends State<AddMedicineScreen> {
                     controller: _description,
                     maxLines: 3,
                   ),
+                  _gap(),
+                  _field(
+                    icon: Icons.inventory_2_outlined,
+                    hint: 'Pack Info (optional) — e.g. Strip of 15 tablets',
+                    controller: _packInfo,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            _sectionHeader(Icons.science_outlined, 'Medicine Information'),
+            const SizedBox(height: 8),
+            _card(
+              child: Column(
+                children: [
+                  _field(
+                    icon: Icons.science_outlined,
+                    label: 'Composition (optional)',
+                    hint: 'e.g. Mycophenolate mofetil (500mg)',
+                    controller: _composition,
+                    maxLines: 2,
+                  ),
+                  _gap(),
+                  _field(
+                    icon: Icons.healing_outlined,
+                    label: 'Uses (optional)',
+                    hint: 'What the medicine is used for',
+                    controller: _uses,
+                    maxLines: 2,
+                  ),
+                  _gap(),
+                  _field(
+                    icon: Icons.ac_unit,
+                    label: 'Storage (optional)',
+                    hint: 'e.g. Store below 30°C',
+                    controller: _storage,
+                  ),
+                  _gap(),
+                  _field(
+                    icon: Icons.report_gmailerrorred_outlined,
+                    label: 'Side Effects (optional)',
+                    hint: 'One side effect per line',
+                    controller: _sideEffects,
+                    maxLines: 5,
+                    keyboardType: TextInputType.multiline,
+                  ),
+                  _gap(),
+                  _field(
+                    icon: Icons.warning_amber_rounded,
+                    label: 'Precautions (optional)',
+                    hint: 'Warnings before use',
+                    controller: _precautions,
+                    maxLines: 3,
+                  ),
+                  _gap(),
+                  _field(
+                    icon: Icons.menu_book_outlined,
+                    label: 'Directions for Use (optional)',
+                    hint: 'How to take / administer it',
+                    controller: _directions,
+                    maxLines: 3,
+                  ),
                 ],
               ),
             ),
@@ -201,10 +315,10 @@ class _AddMedicineScreenState extends State<AddMedicineScreen> {
                         child: _field(
                           icon: Icons.percent_outlined,
                           label: 'GST %',
-                          hint: '5',
+                          hint: '5 / 12 / 18 / 28',
                           controller: _gst,
                           keyboardType: TextInputType.number,
-                          validator: _percent,
+                          validator: _gstSlab,
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -232,16 +346,21 @@ class _AddMedicineScreenState extends State<AddMedicineScreen> {
                           validator: _sellPrice,
                         ),
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _field(
-                          icon: Icons.inventory_2_outlined,
-                          hint: 'Stock Qty',
-                          controller: _stock,
-                          keyboardType: TextInputType.number,
-                          validator: _nonNegativeInt,
+                      // Stock is entered as the FIRST batch only when creating a
+                      // product. On edit, stock is owned by the batch manager
+                      // below (sum of all batches), so the raw field is hidden.
+                      if (!_isEdit) ...[
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: _field(
+                            icon: Icons.inventory_2_outlined,
+                            hint: 'Initial Stock Qty',
+                            controller: _stock,
+                            keyboardType: TextInputType.number,
+                            validator: _nonNegativeInt,
+                          ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                   _gap(),
@@ -266,20 +385,39 @@ class _AddMedicineScreenState extends State<AddMedicineScreen> {
               ),
             ),
             const SizedBox(height: 16),
+            if (!_isEdit) ...[
+              // NEW product → capture its first batch (number + expiry). The
+              // backend materialises the initial stock above into this batch.
+              _sectionHeader(Icons.event_note_outlined, 'First Batch & Expiry'),
+              const SizedBox(height: 8),
+              _card(
+                child: Column(
+                  children: [
+                    _field(
+                      icon: Icons.tag_outlined,
+                      label: 'Batch Number',
+                      hint: 'e.g. BCH240701A',
+                      controller: _batch,
+                      validator: _required,
+                    ),
+                    _gap(),
+                    _expiryPickerField(),
+                  ],
+                ),
+              ),
+            ] else ...[
+              // EXISTING product → manage unlimited batches. Restocking = "Add
+              // New Batch" here, never a new product.
+              _sectionHeader(Icons.inventory_2_outlined, 'Inventory Batches'),
+              const SizedBox(height: 8),
+              BatchManager(productId: widget.existing!.id),
+            ],
+            const SizedBox(height: 16),
             _sectionHeader(Icons.settings_outlined, 'Settings'),
             const SizedBox(height: 8),
             _card(
               child: Column(
                 children: [
-                  _toggleRow(
-                    icon: Icons.assignment_outlined,
-                    title: 'Prescription Required',
-                    subtitle: 'Customer must upload Rx to order',
-                    value: _prescriptionRequired,
-                    onChanged: (v) =>
-                        setState(() => _prescriptionRequired = v),
-                  ),
-                  const Divider(height: 22, color: AppColors.border),
                   _toggleRow(
                     icon: Icons.visibility_outlined,
                     title: 'Active (visible to customers)',
@@ -302,13 +440,39 @@ class _AddMedicineScreenState extends State<AddMedicineScreen> {
   // Submit + validation
   // ---------------------------------------------------------------------------
 
-  void _submit() {
-    if (!(_formKey.currentState?.validate() ?? false)) {
+  Future<void> _submit() async {
+    // Prevent duplicate submission while an upload is in flight.
+    if (_saving) return;
+    setState(() => _submitted = true);
+    final formOk = _formKey.currentState?.validate() ?? false;
+    // Expiry lives outside the Form (it's a picker), so it is checked here.
+    // Only required when CREATING (the first batch); on edit, batches — and
+    // their expiries — are managed by the BatchManager, not this field.
+    if (!formOk || (!_isEdit && _expiry == null)) {
       showAppSnack(context, 'Please fix the highlighted fields',
           success: false);
       return;
     }
+    // New stock must not already be expired (the backend enforces this too).
+    if (!_isEdit) {
+      final today = DateTime.now();
+      final startOfToday = DateTime(today.year, today.month, today.day);
+      if (_expiry!.isBefore(startOfToday)) {
+        showAppSnack(context, 'Expiry date cannot be in the past',
+            success: false);
+        return;
+      }
+    }
     final existing = widget.existing;
+    // A NEW product needs an image. An existing one needs to keep at least one
+    // only if it had any — most of the catalogue (bulk-imported) has none, and
+    // refusing to save those would make them impossible to edit at all.
+    final hadImages = existing?.images.isNotEmpty ?? false;
+    if (!_media.hasImages && (!_isEdit || hadImages)) {
+      showAppSnack(context, 'Please add at least one product image',
+          success: false);
+      return;
+    }
     final product = InventoryProduct(
       id: existing?.id ?? 'm${DateTime.now().millisecondsSinceEpoch}',
       name: _name.text.trim(),
@@ -329,20 +493,78 @@ class _AddMedicineScreenState extends State<AddMedicineScreen> {
       gstPercent: double.tryParse(_gst.text.trim()) ?? 0,
       discountPercent: double.tryParse(_discount.text.trim()) ?? 0,
       lowThreshold: int.tryParse(_lowThreshold.text.trim()) ?? 10,
-      prescriptionRequired: _prescriptionRequired,
+      batchNo: _batch.text.trim(),
+      expiryDate: _expiry,
       inactiveReason: _active ? null : (existing?.inactiveReason),
       icon: existing?.icon ?? Icons.medication_liquid_outlined,
+      // Shop-facing fields this form does not edit itself are carried over
+      // from the stored product; otherwise saving an edit would send them
+      // blank and silently wipe them.
+      packInfo: _packInfo.text.trim(),
+      badge: existing?.badge,
+      rating: existing?.rating ?? 4.5,
+      reviewCount: existing?.reviewCount ?? 0,
+      rawCategory: existing?.rawCategory,
+      composition: _composition.text.trim(),
+      uses: _uses.text.trim(),
+      storage: _storage.text.trim(),
+      sideEffects: _sideEffects.text
+          .split('\n')
+          .map((l) => l.trim())
+          .where((l) => l.isNotEmpty)
+          .toList(),
+      precautions: _precautions.text.trim(),
+      directions: _directions.text.trim(),
     );
 
     final controller = MarketingProductsController.instance;
-    if (_isEdit) {
-      controller.update(product);
-      showAppSnack(context, '${product.name} updated');
-    } else {
-      controller.add(product);
-      showAppSnack(context, '${product.name} added to inventory');
+    setState(() {
+      _saving = true;
+      _progress = 0;
+    });
+    void onProgress(double p) {
+      if (mounted) setState(() => _progress = p);
     }
-    Navigator.of(context).pop();
+
+    final bool ok;
+    if (_isEdit) {
+      // Sync the edit: keep/reorder existing images, upload any new ones, and
+      // replace / remove / keep the video — all in one request.
+      ok = await controller.updateRemote(
+        product,
+        // Null = "leave images alone" for a product that has none and gets
+        // none now; sending an empty list would ask the server to strip all
+        // images, which it rejects.
+        keptImages: (!hadImages && !_media.hasImages) ? null : _media.keptImages,
+        newImages: _media.newImageFiles,
+        video: _media.videoToUpload,
+        removeVideo: _media.removeVideo,
+        onProgress: onProgress,
+      );
+    } else {
+      ok = await controller.addRemote(
+        product,
+        images: _media.newImageFiles,
+        video: _media.videoToUpload,
+        onProgress: onProgress,
+      );
+    }
+
+    if (!mounted) return;
+    setState(() => _saving = false);
+    if (ok) {
+      showAppSnack(context,
+          _isEdit ? '${product.name} updated' : '${product.name} added to inventory');
+      Navigator.of(context).pop();
+    } else {
+      showAppSnack(
+        context,
+        _isEdit
+            ? 'Could not update. Check your connection and try again.'
+            : 'Could not add product. Check your connection and try again.',
+        success: false,
+      );
+    }
   }
 
   String _generateCode(String name) {
@@ -394,6 +616,21 @@ class _AddMedicineScreenState extends State<AddMedicineScreen> {
     if (v == null || v.trim().isEmpty) return null; // optional, defaults apply
     final value = double.tryParse(v.trim());
     if (value == null || value < 0 || value > 100) return '0–100';
+    return null;
+  }
+
+  /// GST must be one of the government slabs the invoice summarises
+  /// (5 / 12 / 18 / 28, or 0 for tax-exempt). Any other value would show on
+  /// the item line but silently DROP OUT of the invoice's GST slab table and
+  /// CGST/SGST totals — so it's blocked here at entry.
+  String? _gstSlab(String? v) {
+    if (v == null || v.trim().isEmpty) return null; // defaults apply
+    final value = double.tryParse(v.trim());
+    if (value == null) return 'Invalid';
+    const slabs = [0, 5, 12, 18, 28];
+    if (value % 1 != 0 || !slabs.contains(value.toInt())) {
+      return '0/5/12/18/28';
+    }
     return null;
   }
 
@@ -468,6 +705,7 @@ class _AddMedicineScreenState extends State<AddMedicineScreen> {
           color: Colors.white,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(color: AppColors.border),
+          boxShadow: AppShadows.card,
         ),
         child: child,
       );
@@ -490,6 +728,84 @@ class _AddMedicineScreenState extends State<AddMedicineScreen> {
         prefixIcon: Icons.category_outlined,
       ),
     );
+  }
+
+  /// The mandatory expiry-date picker, styled to match the form's text fields.
+  /// Shows a red "Required" error once the form has been submitted with no date.
+  Widget _expiryPickerField() {
+    final hasError = _submitted && _expiry == null;
+    final borderColor = hasError ? AppColors.error : AppColors.border;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        InkWell(
+          onTap: _pickExpiry,
+          borderRadius: BorderRadius.circular(12),
+          child: InputDecorator(
+            decoration: InputDecoration(
+              labelText: 'Expiry Date',
+              floatingLabelBehavior: FloatingLabelBehavior.always,
+              floatingLabelStyle: const TextStyle(
+                  color: AppColors.primary, fontWeight: FontWeight.w600),
+              prefixIcon: const Icon(Icons.event_outlined,
+                  size: 19, color: AppColors.greyText),
+              filled: true,
+              fillColor: AppColors.pageBg,
+              isDense: true,
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: borderColor),
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: borderColor),
+              ),
+            ),
+            child: Text(
+              _expiry == null ? 'Select expiry date' : _formatDate(_expiry!),
+              style: TextStyle(
+                fontSize: 14,
+                color: _expiry == null
+                    ? AppColors.greyText
+                    : AppColors.darkText,
+              ),
+            ),
+          ),
+        ),
+        if (hasError)
+          const Padding(
+            padding: EdgeInsets.only(top: 6, left: 12),
+            child: Text('Required',
+                style: TextStyle(color: AppColors.error, fontSize: 11)),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _pickExpiry() async {
+    final now = DateTime.now();
+    // Adding new stock cannot expire in the past; when editing historical data
+    // allow any date so an existing record can be corrected.
+    final first = _isEdit ? DateTime(now.year - 5) : DateTime(now.year, now.month, now.day);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _expiry ?? DateTime(now.year, now.month, now.day),
+      firstDate: first,
+      lastDate: DateTime(now.year + 15),
+      helpText: 'Select expiry date',
+    );
+    if (picked != null) setState(() => _expiry = picked);
+  }
+
+  /// Formats a date as "31 Dec 2027".
+  String _formatDate(DateTime d) {
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    return '${d.day.toString().padLeft(2, '0')} ${months[d.month - 1]} ${d.year}';
   }
 
   Widget _toggleRow({
@@ -529,13 +845,27 @@ class _AddMedicineScreenState extends State<AddMedicineScreen> {
   }
 
   Widget _submitButton() {
+    final pct = (_progress * 100).clamp(0, 100).round();
     return SizedBox(
       width: double.infinity,
       height: 54,
       child: ElevatedButton.icon(
-        onPressed: _submit,
-        icon: Icon(_isEdit ? Icons.save_outlined : Icons.add),
-        label: Text(_isEdit ? 'Save Changes' : 'Add to Inventory',
+        onPressed: _saving ? null : _submit,
+        icon: _saving
+            ? SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                    strokeWidth: 2.5,
+                    color: Colors.white,
+                    value: _progress > 0 && _progress < 1 ? _progress : null))
+            : Icon(_isEdit ? Icons.save_outlined : Icons.add),
+        label: Text(
+            _saving
+                ? (_progress > 0 && _progress < 1
+                    ? 'Uploading… $pct%'
+                    : 'Saving…')
+                : (_isEdit ? 'Save Changes' : 'Add to Inventory'),
             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
         style: ElevatedButton.styleFrom(
           backgroundColor: AppColors.primary,

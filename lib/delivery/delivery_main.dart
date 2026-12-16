@@ -1,18 +1,17 @@
 // =============================================================================
 // MediCaPlus — Delivery Partner Shell
 //
-// Entry point for the delivery role. Hosts four persistent tabs (Tasks, Route,
-// Earnings, Profile) in an IndexedStack. Android back from a sub-tab returns
-// to Tasks first.
+// Entry point for the delivery role. Hosts two persistent tabs (Tasks,
+// Profile) in an IndexedStack. Android back from a sub-tab returns to Tasks
+// first.
 // =============================================================================
 
 import 'package:flutter/material.dart';
 
 import '../vendor_registration_screen.dart' show AppColors;
-import 'delivery_mock_data.dart';
-import 'screens/earnings_screen.dart';
+import '../theme/app_widgets.dart';
+import 'delivery_models.dart';
 import 'screens/profile_screen.dart';
-import 'screens/route_screen.dart';
 import 'screens/tasks_dashboard_screen.dart';
 
 class DeliveryMain extends StatefulWidget {
@@ -30,26 +29,34 @@ class _DeliveryMainState extends State<DeliveryMain> {
   @override
   void initState() {
     super.initState();
-    DeliveryMockData.seed();
+    // Warm the live dispatch queue on entry (the dashboard also keeps it live).
+    DeliveryController.instance.refresh();
   }
 
   @override
   Widget build(BuildContext context) {
-    final tabs = [
-      TasksDashboardScreen(onOpenRoute: () => _select(1)),
-      const RouteScreen(embedded: true),
-      const EarningsScreen(),
-      const DeliveryProfileScreen(),
+    final tabs = const [
+      TasksDashboardScreen(),
+      DeliveryProfileScreen(),
     ];
 
     return PopScope(
-      canPop: _index == 0,
+      canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _index != 0) _select(0);
+        if (didPop) return;
+        if (_index != 0) {
+          _select(0);
+        } else {
+          maybeExitApp(context);
+        }
       },
       child: Scaffold(
         backgroundColor: AppColors.pageBg,
-        body: IndexedStack(index: _index, children: tabs),
+        // Every delivery tab has a dark top (brand gradient heroes / dark map),
+        // so light status-bar icons read correctly across the whole shell.
+        body: BrandStatusBar(
+          child: IndexedStack(index: _index, children: tabs),
+        ),
         bottomNavigationBar: NavigationBarTheme(
           data: NavigationBarThemeData(
             backgroundColor: Colors.white,
@@ -73,21 +80,11 @@ class _DeliveryMainState extends State<DeliveryMain> {
             destinations: const [
               NavigationDestination(
                 icon: Icon(Icons.assignment_outlined),
-                selectedIcon:
-                    Icon(Icons.assignment, color: AppColors.darkGreen),
+                selectedIcon: Icon(
+                  Icons.assignment,
+                  color: AppColors.darkGreen,
+                ),
                 label: 'Tasks',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.navigation_outlined),
-                selectedIcon:
-                    Icon(Icons.navigation, color: AppColors.darkGreen),
-                label: 'Route',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.account_balance_wallet_outlined),
-                selectedIcon: Icon(Icons.account_balance_wallet,
-                    color: AppColors.darkGreen),
-                label: 'Earnings',
               ),
               NavigationDestination(
                 icon: Icon(Icons.person_outline),

@@ -7,8 +7,16 @@
 // without a backend; swap the seeds for an API repository later.
 // =============================================================================
 
-import 'package:flutter/material.dart';
+import 'dart:async';
 
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart' show XFile;
+
+import '../customer/customer_api.dart';
+import '../customer/customer_models.dart' show PromoBanner;
+import '../services/product_media.dart';
+import '../widgets/batch_selector.dart' show BatchAllocation;
+import 'marketing_api.dart';
 import 'marketing_models.dart';
 
 /// Incoming orders + the fulfilment pipeline.
@@ -16,9 +24,34 @@ class MarketingOrdersController extends ChangeNotifier {
   MarketingOrdersController._();
   static final MarketingOrdersController instance = MarketingOrdersController._();
 
-  final List<MarketingOrder> _orders = _seed();
+  final MarketingOrdersApi _api = MarketingOrdersApi();
+
+  final List<MarketingOrder> _orders = [];
+  bool _loaded = false;
+
+  // Which delivery agent an order was assigned to (by order id -> agent name).
+  // Saved on the server (order.deliveryAgentName) and re-read on every refresh.
+  final Map<String, String> _assignedAgents = {};
 
   List<MarketingOrder> get orders => List.unmodifiable(_orders);
+  bool get isLoaded => _loaded;
+
+  /// The delivery agent this order was assigned to, or null if none yet.
+  String? assignedAgentFor(String orderId) => _assignedAgents[orderId];
+
+  /// Loads incoming orders from the backend (GET /all-orders). On failure the
+  /// current list is kept — NO mock/dummy data is ever shown.
+  Future<void> refresh() async {
+    final backend = await _api.getOrders();
+    if (backend != null) {
+      _orders
+        ..clear()
+        ..addAll(backend);
+      _assignedAgents.addAll(_api.assignedAgents);
+    }
+    _loaded = true;
+    notifyListeners();
+  }
 
   List<MarketingOrder> byStatus(MarketingOrderStatus status) =>
       _orders.where((o) => o.status == status).toList();
@@ -33,151 +66,131 @@ class MarketingOrdersController extends ChangeNotifier {
     return null;
   }
 
-  /// Advances an order to the next pipeline stage (Accept -> Packing, etc.).
-  void advance(String id) {
+  /// Advances an order to the next pipeline stage and persists the new status
+  /// to the backend (which drives the enum
+  /// Pending -> Confirm Order -> Shipped -> Out for Delivery -> Delivered).
+  ///
+  /// The local status is bumped optimistically for instant feedback and the
+  /// matching backend endpoint is AWAITED. Returns null on success (after
+  /// reconciling with the server) or a user-facing error message — e.g. the
+  /// backend's "Insufficient stock for `<product>`: available X, ordered Y" when
+  /// an Accept fails the stock check — in which case the optimistic status is
+  /// ROLLED BACK so the pipeline never lies about the server state.
+  Future<String?> advance(String id) async {
     final i = _orders.indexWhere((o) => o.id == id);
-    if (i < 0) return;
-    final next = _orders[i].status.next;
-    if (next == null) return;
-    _orders[i] = _orders[i].copyWith(status: next);
+    if (i < 0) return null;
+    final previous = _orders[i];
+    final next = previous.status.next;
+    if (next == null) return null;
+    _orders[i] = previous.copyWith(status: next);
     notifyListeners();
+    final error = await _persistStatus(id, next);
+    if (error != null) {
+      // Roll back the optimistic bump — the server rejected the transition.
+      final j = _orders.indexWhere((o) => o.id == id);
+      if (j >= 0) _orders[j] = _orders[j].copyWith(status: previous.status);
+      notifyListeners();
+    }
+    return error;
   }
 
-  static List<MarketingOrder> _seed() {
-    final now = DateTime.now();
-    return [
-      MarketingOrder(
-        id: 'MCP-48210',
-        buyer: 'Apollo Pharmacy',
-        placedAt: now.subtract(const Duration(minutes: 5)),
-        amount: 1519,
-        status: MarketingOrderStatus.pending,
-        urgent: true,
-        isNew: true,
-        phone: '+91 98200 11223',
-        address: 'Shop 14, MG Road, Bengaluru, KA 560001',
-        items: const [
-          MarketingOrderLine(
-              name: 'Paracetamol 650mg', brand: 'Medico', quantity: 10, price: 36),
-          MarketingOrderLine(
-              name: 'ORS Powder', brand: 'Health Inc', quantity: 12, price: 22.23),
-          MarketingOrderLine(
-              name: 'Digital Thermometer',
-              brand: 'CarePlus',
-              quantity: 4,
-              price: 199,
-              icon: Icons.device_thermostat_outlined),
-          MarketingOrderLine(
-              name: 'Zincovit Tablets',
-              brand: 'Wellness Labs',
-              quantity: 5,
-              price: 110),
-        ],
-      ),
-      MarketingOrder(
-        id: 'MCP-48198',
-        buyer: 'HealthFirst Dist.',
-        placedAt: now.subtract(const Duration(minutes: 22)),
-        amount: 14280,
-        status: MarketingOrderStatus.pending,
-        isNew: true,
-        phone: '+91 99300 44556',
-        address: 'Plot 8, Industrial Area, Pune, MH 411019',
-        items: const [
-          MarketingOrderLine(
-              name: 'Amoxicillin 500mg',
-              brand: 'Cipla',
-              quantity: 40,
-              price: 84,
-              icon: Icons.medication_outlined),
-          MarketingOrderLine(
-              name: 'Insulin Glargine',
-              brand: 'NovoMed',
-              quantity: 6,
-              price: 845,
-              icon: Icons.vaccines_outlined),
-          MarketingOrderLine(
-              name: 'Surgical Gloves (L)',
-              brand: 'SafeHands',
-              quantity: 30,
-              price: 320,
-              icon: Icons.shield_outlined),
-        ],
-      ),
-      MarketingOrder(
-        id: 'MCP-48180',
-        buyer: 'CarePlus Wholesale',
-        placedAt: now.subtract(const Duration(hours: 1)),
-        amount: 8400,
-        status: MarketingOrderStatus.packing,
-        phone: '+91 90040 77889',
-        address: 'No 5, Anna Salai, Chennai, TN 600002',
-        items: const [
-          MarketingOrderLine(
-              name: 'Cough Syrup', brand: 'CarePlus', quantity: 30, price: 95),
-          MarketingOrderLine(
-              name: 'Burnol Cream',
-              brand: 'Life Co.',
-              quantity: 20,
-              price: 75,
-              icon: Icons.healing_outlined),
-          MarketingOrderLine(
-              name: 'Vitamin C 1000', brand: 'Wellness Labs', quantity: 10, price: 150),
-        ],
-      ),
-      MarketingOrder(
-        id: 'MCP-48155',
-        buyer: 'MediTrust Stores',
-        placedAt: now.subtract(const Duration(hours: 2)),
-        amount: 6750,
-        status: MarketingOrderStatus.ready,
-        phone: '+91 98765 22110',
-        address: '22 Park Street, Kolkata, WB 700016',
-        items: const [
-          MarketingOrderLine(
-              name: 'Paracetamol 650mg', brand: 'Medico', quantity: 60, price: 36),
-          MarketingOrderLine(
-              name: 'ORS Powder', brand: 'Health Inc', quantity: 35, price: 22.23),
-        ],
-      ),
-      MarketingOrder(
-        id: 'MCP-48130',
-        buyer: 'Wellness Mart',
-        placedAt: now.subtract(const Duration(hours: 5)),
-        amount: 3990,
-        status: MarketingOrderStatus.shipped,
-        phone: '+91 97000 55443',
-        address: '11 Residency Rd, Hyderabad, TS 500003',
-        items: const [
-          MarketingOrderLine(
-              name: 'Zincovit Tablets',
-              brand: 'Wellness Labs',
-              quantity: 24,
-              price: 110),
-          MarketingOrderLine(
-              name: 'Vitamin C 1000', brand: 'Wellness Labs', quantity: 8, price: 150),
-        ],
-      ),
-      MarketingOrder(
-        id: 'MCP-48090',
-        buyer: 'City Medicos',
-        placedAt: now.subtract(const Duration(days: 1)),
-        amount: 2120,
-        status: MarketingOrderStatus.done,
-        phone: '+91 96500 33221',
-        address: '7 Civil Lines, Jaipur, RJ 302006',
-        items: const [
-          MarketingOrderLine(
-              name: 'Digital Thermometer',
-              brand: 'CarePlus',
-              quantity: 8,
-              price: 199,
-              icon: Icons.device_thermostat_outlined),
-          MarketingOrderLine(
-              name: 'ORS Powder', brand: 'Health Inc', quantity: 24, price: 22.23),
-        ],
-      ),
-    ];
+  /// Assigns [agent] to the order and moves it to Out for Delivery. Both the
+  /// status and the chosen agent are saved on the server
+  /// (PUT /outof-delivery/:id with { agentId }). Returns null on success or a
+  /// user-facing error.
+  Future<String?> assignAgent(String orderId, DeliveryAgent agent) async {
+    final i = _orders.indexWhere((o) => o.id == orderId);
+    if (i < 0) return null;
+    final previous = _orders[i];
+    final previousAgent = _assignedAgents[orderId];
+    _assignedAgents[orderId] = agent.name;
+    _orders[i] = previous.copyWith(status: MarketingOrderStatus.outForDelivery);
+    notifyListeners();
+    final error = await _api.outForDeliveryOrder(orderId, agentId: agent.id);
+    if (error != null) {
+      final j = _orders.indexWhere((o) => o.id == orderId);
+      if (j >= 0) _orders[j] = _orders[j].copyWith(status: previous.status);
+      if (previousAgent == null) {
+        _assignedAgents.remove(orderId);
+      } else {
+        _assignedAgents[orderId] = previousAgent;
+      }
+      notifyListeners();
+      return error;
+    }
+    await refresh();
+    return null;
+  }
+
+  /// Cancels an order as staff (marketing/admin) BEFORE delivery. The backend
+  /// restores any stock it deducted at accept time (see the contract in
+  /// MarketingOrdersApi); on success orders + stock are re-fetched so every
+  /// screen updates. Returns null on success or a user-facing error message.
+  Future<String?> cancelOrder(String id) async {
+    final error = await _api.cancelOrder(id);
+    if (error != null) return error;
+    await refresh();
+    unawaited(refreshStock());
+    return null;
+  }
+
+  /// Creates an order on a vendor's behalf (phone order). Same lifecycle as a
+  /// vendor-placed order — it lands in the Pending pipeline on success and in
+  /// the vendor's own panel (their GET /get-order). Returns `(orderId, error)`.
+  /// [batches] pins the lots each product must be drawn from (keyed by product
+  /// id) — the batches chosen in the FEFO picker. Omitted → pure FEFO.
+  Future<(String?, String?)> createManualOrder({
+    required String vendorId,
+    required Map<String, int> items,
+    required String clientOrderId,
+    Map<String, List<BatchAllocation>> batches = const {},
+  }) async {
+    final (orderId, error) = await _api.createManualOrder(
+      vendorId: vendorId,
+      items: items,
+      clientOrderId: clientOrderId,
+      batches: batches,
+    );
+    if (error == null) {
+      await refresh();
+      // The order consumed batch stock server-side — pull the fresh numbers so
+      // inventory, the product pickers and the customer catalogue all follow.
+      unawaited(refreshStock());
+    }
+    return (orderId, error);
+  }
+
+  /// Fires the backend status endpoint for [next], then reconciles the list
+  /// with the server. Returns null on success or the server's error message.
+  Future<String?> _persistStatus(String id, MarketingOrderStatus next) async {
+    final error = switch (next) {
+      MarketingOrderStatus.confirmed => await _api.confirmOrder(id),
+      MarketingOrderStatus.shipped => await _api.shipOrder(id),
+      MarketingOrderStatus.outForDelivery =>
+        await _api.outForDeliveryOrder(id),
+      MarketingOrderStatus.delivered => await _api.deliverOrder(id),
+      _ => 'Nothing to update',
+    };
+    if (error == null) {
+      // Reconcile with the backend so the pipeline shows the real status.
+      await refresh();
+      // Accepting deducts stock on the server — pull the fresh numbers so the
+      // inventory + product pickers + customer catalogue all update reactively.
+      if (next == MarketingOrderStatus.confirmed) unawaited(refreshStock());
+    }
+    return error;
+  }
+
+  /// Re-fetches product stock from the backend after a server-side stock
+  /// mutation (accept deducts, cancel restores): the marketing inventory
+  /// (MarketingProductsController) AND the shared customer Catalog (via
+  /// CustomerApi.getProducts) so every stock display refreshes without a
+  /// manual reload. The app itself never computes stock — it only re-reads it.
+  Future<void> refreshStock() async {
+    await Future.wait([
+      MarketingProductsController.instance.refresh(),
+      CustomerApi().getProducts(),
+    ]);
   }
 }
 
@@ -187,9 +200,101 @@ class MarketingProductsController extends ChangeNotifier {
   static final MarketingProductsController instance =
       MarketingProductsController._();
 
-  final List<InventoryProduct> _products = _seed();
+  final MarketingApi _api = MarketingApi();
+
+  // Starts empty — the inventory is ALWAYS the live backend list. No seed /
+  // dummy products are ever shown; an empty list means "nothing loaded yet"
+  // (spinner) or "backend has none" (empty state), never fake data.
+  final List<InventoryProduct> _products = [];
+  bool _loading = false;
+  bool _loaded = false;
 
   List<InventoryProduct> get products => List.unmodifiable(_products);
+
+  /// True while a fetch is in flight; true once at least one fetch has returned.
+  bool get isLoading => _loading;
+  bool get isLoaded => _loaded;
+
+  /// Loads the live inventory from the backend (GET /all-products). On failure
+  /// (offline) the current list is kept as-is — NO mock/dummy data is shown.
+  Future<void> refresh() async {
+    _loading = true;
+    notifyListeners();
+    final backend = await _api.getProducts();
+    if (backend != null) {
+      _products
+        ..clear()
+        ..addAll(backend);
+    }
+    _loading = false;
+    _loaded = true;
+    notifyListeners();
+  }
+
+  /// Adds a product to the backend with its [images] (first is primary) and an
+  /// optional promotional [video], then refreshes the list so the new product
+  /// (server id + media urls) shows. [onProgress] reports upload progress
+  /// (0.0–1.0). Returns true on success; false lets the caller surface an error.
+  Future<bool> addRemote(
+    InventoryProduct product, {
+    required List<XFile> images,
+    XFile? video,
+    void Function(double progress)? onProgress,
+  }) async {
+    final ok = await _api.addProduct(product,
+        images: images, video: video, onProgress: onProgress);
+    if (ok) await refresh();
+    return ok;
+  }
+
+  /// Updates a product on the backend and refreshes. [keptImages] is the ordered
+  /// set of existing images to retain (the backend deletes the rest), [newImages]
+  /// are freshly picked files to append, and the video is replaced ([video]),
+  /// removed ([removeVideo]) or left unchanged. Falls back to a local field-only
+  /// update if the backend is unreachable.
+  Future<bool> updateRemote(
+    InventoryProduct product, {
+    required List<ProductMedia>? keptImages,
+    List<XFile> newImages = const [],
+    XFile? video,
+    bool removeVideo = false,
+    void Function(double progress)? onProgress,
+  }) async {
+    final ok = await _api.updateProduct(
+      product,
+      keptImages: keptImages,
+      newImages: newImages,
+      video: video,
+      removeVideo: removeVideo,
+      onProgress: onProgress,
+    );
+    if (ok) {
+      await refresh();
+    } else {
+      update(product);
+    }
+    return ok;
+  }
+
+  /// Deletes a product on the backend, then refreshes. Offline-safe.
+  Future<bool> deleteRemote(String id) async {
+    final ok = await _api.deleteProduct(id);
+    if (ok) await refresh();
+    return ok;
+  }
+
+  /// The products the customer shop should display: only those the marketing
+  /// head has marked active. Out-of-stock-but-active items stay in the list so
+  /// the shop can show an "Out of Stock" state rather than hiding them.
+  List<InventoryProduct> get activeProducts =>
+      _products.where((p) => p.active).toList();
+
+  InventoryProduct? byId(String id) {
+    for (final p in _products) {
+      if (p.id == id) return p;
+    }
+    return null;
+  }
 
   int get total => _products.length;
   int get activeCount => _products.where((p) => p.active).length;
@@ -210,6 +315,8 @@ class MarketingProductsController extends ChangeNotifier {
       clearInactiveReason: becomingActive,
     );
     notifyListeners();
+    // Persist the active flag to the backend (offline-safe).
+    unawaited(_api.setActive(id, becomingActive));
   }
 
   /// Adds a freshly created medicine to the top of the inventory.
@@ -226,70 +333,29 @@ class MarketingProductsController extends ChangeNotifier {
     notifyListeners();
   }
 
-  static List<InventoryProduct> _seed() => const [
-        InventoryProduct(
-          id: 'm1',
-          name: 'Burnol',
-          brand: 'Life Co.',
-          code: 'BRN-CRM-20',
-          category: 'Cream / Ointment',
-          price: 75.00,
-          mrp: 90,
-          stock: 350,
-          active: false,
-          inactiveReason: 'Out of stock',
-          icon: Icons.healing_outlined,
-        ),
-        InventoryProduct(
-          id: 'm2',
-          name: 'ORS',
-          brand: 'Health Inc',
-          code: 'ORS-PWD-21',
-          category: 'Powder',
-          price: 22.23,
-          mrp: 25,
-          stock: 500,
-          active: true,
-        ),
-        InventoryProduct(
-          id: 'm3',
-          name: 'Zincovit',
-          brand: 'Wellness Labs',
-          code: 'ZNC-TAB-30',
-          category: 'Tablets',
-          price: 110.00,
-          mrp: 130,
-          stock: 8,
-          active: true,
-          icon: Icons.medication_outlined,
-        ),
-        InventoryProduct(
-          id: 'm4',
-          name: 'Paracetamol 650',
-          brand: 'Medico',
-          code: 'PCM-650-15',
-          category: 'Tablets',
-          price: 36.00,
-          mrp: 42,
-          stock: 500,
-          active: true,
-          prescriptionRequired: false,
-          icon: Icons.medication_outlined,
-        ),
-        InventoryProduct(
-          id: 'm5',
-          name: 'Cough Syrup',
-          brand: 'CarePlus',
-          code: 'CGH-SYP-10',
-          category: 'Syrup',
-          price: 95.00,
-          mrp: 115,
-          stock: 0,
-          active: false,
-          inactiveReason: 'Expired batch withdrawn',
-          icon: Icons.medication_liquid_outlined,
-        ),
-      ];
+  /// Reduces stock when a customer order is confirmed. [quantitiesById] maps a
+  /// product id to the ordered quantity. Stock never goes below zero. A single
+  /// notify after applying every line keeps the marketing + customer screens in
+  /// sync in one frame.
+  ///
+  /// TODO(backend): the server becomes the source of truth here — POST the
+  /// confirmed order and let it decrement stock atomically, then refresh this
+  /// store from the response so two buyers can't oversell the same unit.
+  void decrementForOrder(Map<String, int> quantitiesById) {
+    var changed = false;
+    quantitiesById.forEach((id, qty) {
+      final i = _products.indexWhere((p) => p.id == id);
+      if (i < 0 || qty <= 0) return;
+      final current = _products[i].stock;
+      final next = current - qty < 0 ? 0 : current - qty;
+      if (next != current) {
+        _products[i] = _products[i].copyWith(stock: next);
+        changed = true;
+      }
+    });
+    if (changed) notifyListeners();
+  }
+
 }
 
 /// The promo coupons / campaigns.
@@ -298,47 +364,190 @@ class MarketingCouponsController extends ChangeNotifier {
   static final MarketingCouponsController instance =
       MarketingCouponsController._();
 
-  final List<MarketingCoupon> _coupons = _seed();
+  final CouponApi _api = CouponApi();
+
+  // Starts empty — coupons are ALWAYS the live backend list; no seed/dummy
+  // coupons are ever shown.
+  final List<MarketingCoupon> _coupons = [];
+  bool _loading = false;
+  bool _loaded = false;
 
   List<MarketingCoupon> get coupons => List.unmodifiable(_coupons);
 
+  bool get isLoading => _loading;
+  bool get isLoaded => _loaded;
+
   int get activeCount => _coupons.where((c) => c.active && !c.expired).length;
+
+  /// Loads coupons from the backend. On failure the current list is kept as-is
+  /// — NO mock/dummy data is shown.
+  Future<void> refresh() async {
+    _loading = true;
+    notifyListeners();
+    final backend = await _api.getCoupons();
+    if (backend != null) {
+      _coupons
+        ..clear()
+        ..addAll(backend);
+    }
+    _loading = false;
+    _loaded = true;
+    notifyListeners();
+  }
 
   void toggleActive(String code) {
     final i = _coupons.indexWhere((c) => c.code == code);
     if (i < 0 || _coupons[i].expired) return;
     _coupons[i] = _coupons[i].copyWith(active: !_coupons[i].active);
     notifyListeners();
+    unawaited(_api.toggleCoupon(code)); // persist (offline-safe)
   }
 
-  /// Adds a coupon created from a campaign to the top of the list.
+  /// Creates a coupon on the backend, then refreshes. Returns null on success,
+  /// or a user-facing error message (e.g. "Coupon code already exists").
+  Future<String?> addRemote({
+    required String code,
+    String description = '',
+    required double percentOff,
+    double? maxDiscount,
+  }) async {
+    final err = await _api.addCoupon(
+      code: code,
+      description: description,
+      percentOff: percentOff,
+      maxDiscount: maxDiscount,
+    );
+    if (err == null) await refresh();
+    return err;
+  }
+
+  /// Deletes a coupon on the backend, then refreshes.
+  Future<bool> removeRemote(String code) async {
+    final ok = await _api.deleteCoupon(code);
+    if (ok) await refresh();
+    return ok;
+  }
+
+  /// Adds a coupon to the local list (used as an optimistic/offline fallback).
   void add(MarketingCoupon coupon) {
     _coupons.insert(0, coupon);
     notifyListeners();
   }
+}
 
-  static List<MarketingCoupon> _seed() => const [
-        MarketingCoupon(
-          code: 'BULK20',
-          description: '20% off above ₹5,000',
-          redemptions: 3840,
-        ),
-        MarketingCoupon(
-          code: 'FIRST100',
-          description: '₹100 off first order',
-          redemptions: 1204,
-        ),
-        MarketingCoupon(
-          code: 'MONSOON15',
-          description: '15% off health range',
-          redemptions: 890,
-        ),
-        MarketingCoupon(
-          code: 'WELCOME50',
-          description: '₹50 off · expired',
-          redemptions: 5210,
-          active: false,
-          expired: true,
-        ),
-      ];
+/// Promo banners shown on the customer home carousel. Backed by the backend
+/// (GET/POST/DELETE /promo-banners) so marketing edits reach the shop.
+class MarketingBannersController extends ChangeNotifier {
+  MarketingBannersController._();
+  static final MarketingBannersController instance =
+      MarketingBannersController._();
+
+  final BannerApi _api = BannerApi();
+
+  List<PromoBanner> _banners = const [];
+  List<PromoBanner> get banners => List.unmodifiable(_banners);
+
+  bool _loading = false;
+  bool get loading => _loading;
+
+  /// Loads banners from the backend.
+  Future<void> refresh() async {
+    _loading = true;
+    notifyListeners();
+    final fetched = await _api.getBanners();
+    if (fetched != null) _banners = fetched;
+    _loading = false;
+    notifyListeners();
+  }
+
+  /// Creates a banner on the backend, then refreshes so it appears on the
+  /// customer home carousel. Pass an [image] for a full-image creative, or omit
+  /// it for a text/gradient banner. Returns true on success.
+  Future<bool> add(PromoBanner banner, [XFile? image]) async {
+    final ok = await _api.addBanner(banner, image);
+    if (ok) await refresh();
+    return ok;
+  }
+
+  /// Deletes a banner on the backend, then refreshes.
+  Future<bool> remove(String id) async {
+    final ok = await _api.deleteBanner(id);
+    if (ok) await refresh();
+    return ok;
+  }
+}
+
+/// The registered buyer/vendor directory, fetched live from the backend
+/// (GET /all-vendors, staff roles filtered out). Used by the manual-order
+/// "on behalf of" vendor picker — never dummy data.
+class MarketingVendorsController extends ChangeNotifier {
+  MarketingVendorsController._();
+  static final MarketingVendorsController instance =
+      MarketingVendorsController._();
+
+  final MarketingOrdersApi _api = MarketingOrdersApi();
+
+  List<VendorAccount> _vendors = const [];
+  bool _loading = false;
+  bool _loaded = false;
+  String? _error;
+
+  List<VendorAccount> get vendors => List.unmodifiable(_vendors);
+  bool get isLoading => _loading;
+  bool get isLoaded => _loaded;
+  String? get error => _error;
+
+  /// Loads (or reloads) the vendor directory. Keeps the current list on
+  /// failure and exposes [error] so the picker can offer a retry.
+  Future<void> refresh() async {
+    _loading = true;
+    _error = null;
+    notifyListeners();
+    final res = await _api.getVendors();
+    if (res == null) {
+      _error = 'Could not load vendors. Check your connection.';
+    } else {
+      _vendors = res;
+      _loaded = true;
+    }
+    _loading = false;
+    notifyListeners();
+  }
+}
+
+/// The real delivery-partner directory, fetched live from the backend
+/// (role == "delivery"). Used by the "assign agent" picker — never dummy data.
+class MarketingAgentsController extends ChangeNotifier {
+  MarketingAgentsController._();
+  static final MarketingAgentsController instance =
+      MarketingAgentsController._();
+
+  final MarketingOrdersApi _api = MarketingOrdersApi();
+
+  List<DeliveryAgent> _agents = const [];
+  bool _loading = false;
+  bool _loaded = false;
+  String? _error;
+
+  List<DeliveryAgent> get agents => List.unmodifiable(_agents);
+  bool get isLoading => _loading;
+  bool get isLoaded => _loaded;
+  String? get error => _error;
+
+  /// Loads (or reloads) the delivery agents from the backend. Keeps the current
+  /// list on failure and exposes [error] so the picker can offer a retry.
+  Future<void> refresh() async {
+    _loading = true;
+    _error = null;
+    notifyListeners();
+    final res = await _api.getDeliveryAgents();
+    if (res == null) {
+      _error = 'Could not load delivery agents. Check your connection.';
+    } else {
+      _agents = res;
+      _loaded = true;
+    }
+    _loading = false;
+    notifyListeners();
+  }
 }

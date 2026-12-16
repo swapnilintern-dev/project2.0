@@ -3,18 +3,28 @@
 //
 // Replaces the live-map tracking screen. Shows a status timeline, order info,
 // delivery address, payment method, ordered items and an invoice summary, plus
-// Reorder / Cancel actions. Reads from OrdersController by id.
+// Reorder / Cancel actions.
+//
+// LIVE STATUS: the screen re-fetches the order from the backend (GET
+// /get-order) on open, on pull-to-refresh, and on a short poll timer, so when
+// the marketing/delivery team advances the order (Confirmed -> Shipped -> Out
+// for Delivery -> Delivered) the customer's timeline updates without leaving
+// the screen. All state still flows through OrdersController.byId(orderId).
 // =============================================================================
 
 import 'package:flutter/material.dart';
 
 import '../vendor_registration_screen.dart' show AppColors;
+import '../theme/app_theme.dart' show AppShadows;
+import '../services/live_refresh.dart';
+import 'catalog.dart';
 import 'customer_controllers.dart';
-import 'customer_mock_data.dart';
 import 'customer_models.dart';
 import 'customer_widgets.dart';
+import 'invoice_card.dart';
+import '../shared/short_id.dart';
 
-class OrderDetailsScreen extends StatelessWidget {
+class OrderDetailsScreen extends StatefulWidget {
   const OrderDetailsScreen({
     super.key,
     required this.orderId,
@@ -26,9 +36,37 @@ class OrderDetailsScreen extends StatelessWidget {
   /// When arriving straight from checkout we show a success banner.
   final bool justPlaced;
 
+  @override
+  State<OrderDetailsScreen> createState() => _OrderDetailsScreenState();
+}
+
+class _OrderDetailsScreenState extends State<OrderDetailsScreen>
+    with LiveRefreshMixin {
+  /// Backs the pull-to-refresh gesture. The order also auto-syncs via
+  /// [LiveRefreshMixin], so the timeline stays live with no manual action.
+  final GlobalKey<RefreshIndicatorState> _refreshKey = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    // Pull the freshest order state on open, then keep it live via a short poll
+    // and on app-resume. When the marketing/delivery team advances the order,
+    // this screen's timeline updates on its own — no manual refresh needed.
+    startLiveRefresh();
+  }
+
+  @override
+  void dispose() {
+    stopLiveRefresh();
+    super.dispose();
+  }
+
+  @override
+  Future<void> onLiveRefresh() => OrdersController.instance.refresh();
+
   void _reorder(BuildContext context, Order order) {
     for (final item in order.items) {
-      final match = MockData.products.where((p) => p.title == item.title);
+      final match = Catalog.all.where((p) => p.title == item.title);
       if (match.isNotEmpty) {
         CartController.instance.add(match.first, quantity: item.quantity);
       }
@@ -47,39 +85,69 @@ class OrderDetailsScreen extends StatelessWidget {
         title: const Text('Order Details',
             style: TextStyle(fontWeight: FontWeight.w800)),
       ),
-      body: ListenableBuilder(
-        listenable: OrdersController.instance,
-        builder: (context, _) {
-          final order = OrdersController.instance.byId(orderId);
-          if (order == null) {
-            return const EmptyState(
-              icon: Icons.error_outline,
-              title: 'Order not found',
-              message: 'We could not find this order. It may have been removed.',
+      body: RefreshIndicator(
+        key: _refreshKey,
+        color: AppColors.primary,
+        onRefresh: OrdersController.instance.refresh,
+        child: ListenableBuilder(
+          listenable: OrdersController.instance,
+          builder: (context, _) {
+            final order = OrdersController.instance.byId(widget.orderId);
+            if (order == null) {
+              // Keep it scrollable so pull-to-refresh still works while the
+              // order is (re)loading or genuinely missing.
+              return ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                children: [
+                  SizedBox(
+                    height: MediaQuery.of(context).size.height * 0.6,
+                    child: OrdersController.instance.isLoaded
+                        ? const EmptyState(
+                            icon: Icons.error_outline,
+                            title: 'Order not found',
+                            message:
+                                'We could not find this order. It may have been removed.',
+                          )
+                        : const Center(child: CircularProgressIndicator()),
+                  ),
+                ],
+              );
+            }
+            return ListView(
+              padding: const EdgeInsets.all(16),
+              physics: const AlwaysScrollableScrollPhysics(
+                parent: BouncingScrollPhysics(),
+              ),
+              children: [
+                if (widget.justPlaced) _successBanner(),
+                if (widget.justPlaced) const SizedBox(height: 16),
+                _orderInfoCard(order),
+                const SizedBox(height: 16),
+                _card('Order Status', _timeline(order)),
+                const SizedBox(height: 16),
+                _card('Delivery Address', _addressBlock(order.address)),
+                const SizedBox(height: 16),
+                _card('Payment Method', _paymentBlock(order.paymentMethod)),
+                const SizedBox(height: 16),
+                _card('Ordered Items', _itemsBlock(order)),
+                const SizedBox(height: 16),
+                _card('Bill Summary', _invoiceBlock(order)),
+                const SizedBox(height: 16),
+                // BUSINESS RULE: the tax invoice is generated only when the
+                // marketing team ACCEPTS the order. While it's pending there is
+                // NO invoice — no button, no number — just a clear note.
+                if (order.invoiceAvailable) ...[
+                  InvoiceCard(order: order),
+                  const SizedBox(height: 16),
+                ] else if (order.status == OrderStatus.placed) ...[
+                  _pendingInvoiceNote(),
+                  const SizedBox(height: 16),
+                ],
+                _actions(context, order),
+              ],
             );
-          }
-          return ListView(
-            padding: const EdgeInsets.all(16),
-            physics: const BouncingScrollPhysics(),
-            children: [
-              if (justPlaced) _successBanner(),
-              if (justPlaced) const SizedBox(height: 16),
-              _orderInfoCard(order),
-              const SizedBox(height: 16),
-              _card('Order Status', _timeline(order)),
-              const SizedBox(height: 16),
-              _card('Delivery Address', _addressBlock(order.address)),
-              const SizedBox(height: 16),
-              _card('Payment Method', _paymentBlock(order.paymentMethod)),
-              const SizedBox(height: 16),
-              _card('Ordered Items', _itemsBlock(order)),
-              const SizedBox(height: 16),
-              _card('Invoice Summary', _invoiceBlock(order)),
-              const SizedBox(height: 16),
-              _actions(context, order),
-            ],
-          );
-        },
+          },
+        ),
       ),
     );
   }
@@ -137,13 +205,23 @@ class OrderDetailsScreen extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('Order #${order.id}',
-                  style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800)),
+              // "Order #" plus a 24-character ObjectId at 18/w800 is wider than
+              // this card, so the row overflowed past the status pill. Showing
+              // the last six (the short form Admin and Delivery already use)
+              // fixes it at the source and matches the orders list, so the id
+              // a user reads here is the one they just tapped. Expanded +
+              // ellipsis stays as a guard for any longer id.
+              Expanded(
+                child: Text('Order #${shortId(order.id)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w800)),
+              ),
+              const SizedBox(width: 8),
               Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -151,7 +229,7 @@ class OrderDetailsScreen extends StatelessWidget {
                   color: Colors.white.withValues(alpha: 0.2),
                   borderRadius: BorderRadius.circular(20),
                 ),
-                child: Text(order.status.label,
+                child: Text(order.status.pillLabel,
                     style: const TextStyle(
                         color: Colors.white,
                         fontSize: 11,
@@ -180,6 +258,7 @@ class OrderDetailsScreen extends StatelessWidget {
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: AppColors.border),
+        boxShadow: AppShadows.card,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -212,7 +291,7 @@ class OrderDetailsScreen extends StatelessWidget {
     const steps = [
       OrderStatus.placed,
       OrderStatus.confirmed,
-      OrderStatus.packed,
+      OrderStatus.shipped,
       OrderStatus.outForDelivery,
       OrderStatus.delivered,
     ];
@@ -402,7 +481,13 @@ class OrderDetailsScreen extends StatelessWidget {
         row('Delivery',
             order.deliveryFee == 0 ? 'FREE' : formatRupees(order.deliveryFee),
             free: order.deliveryFee == 0),
-        row('GST (12%)', formatRupees(order.gst, decimals: true)),
+        // Prices are GST-inclusive — old orders that stored an added-on-top
+        // GST amount still show it, new ones show "Included in price".
+        row(
+            'GST',
+            order.gst > 0
+                ? formatRupees(order.gst, decimals: true)
+                : 'Included in price'),
         const Padding(
           padding: EdgeInsets.symmetric(vertical: 10),
           child: Divider(color: AppColors.border, height: 1),
@@ -410,6 +495,58 @@ class OrderDetailsScreen extends StatelessWidget {
         row('Total Paid', formatRupees(order.total, decimals: true),
             bold: true),
       ],
+    );
+  }
+
+  /// Shown in place of the invoice card while the order awaits marketing
+  /// approval — the invoice does not exist yet, so nothing invoice-shaped
+  /// (button / number / placeholder) is rendered.
+  Widget _pendingInvoiceNote() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border),
+        boxShadow: AppShadows.card,
+      ),
+      child: Row(
+        children: const [
+          Icon(Icons.hourglass_top_rounded,
+              color: Color(0xFFF59E0B), size: 22),
+          SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Pending approval',
+                    style:
+                        TextStyle(fontSize: 14, fontWeight: FontWeight.w800)),
+                SizedBox(height: 2),
+                Text(
+                  'Your tax invoice will be generated once the order is '
+                  'accepted by our team.',
+                  style: TextStyle(fontSize: 12, color: AppColors.greyText),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _cancelOrder(BuildContext context, Order order) async {
+    final ok = await OrdersController.instance.cancel(order.id);
+    if (!context.mounted) return;
+    showAppSnack(
+      context,
+      ok
+          ? 'Order cancelled — any reserved stock has been released'
+          : 'Order cancelled on this device. We could not reach the server — '
+              'it will sync when you are back online.',
+      success: false,
     );
   }
 
@@ -423,16 +560,15 @@ class OrderDetailsScreen extends StatelessWidget {
             onPressed: () => _reorder(context, order),
           ),
         ),
+        // Cancellation is allowed only BEFORE delivery (and not while it's on
+        // the rider) — delivered/cancelled orders hide the action entirely.
         if (order.status.isActive && order.status != OrderStatus.outForDelivery) ...[
           const SizedBox(width: 12),
           Expanded(
             child: SecondaryButton(
               label: 'Cancel Order',
               icon: Icons.close,
-              onPressed: () {
-                OrdersController.instance.cancel(order.id);
-                showAppSnack(context, 'Order cancelled', success: false);
-              },
+              onPressed: () => _cancelOrder(context, order),
             ),
           ),
         ],
@@ -440,3 +576,4 @@ class OrderDetailsScreen extends StatelessWidget {
     );
   }
 }
+

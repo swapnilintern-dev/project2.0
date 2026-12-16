@@ -10,8 +10,9 @@
 
 import 'package:flutter/material.dart';
 
-import '../sign_in_screen.dart';
 import '../vendor_registration_screen.dart' show AppColors;
+import '../theme/app_widgets.dart' show maybeExitApp, BrandStatusBar;
+import 'marketing_controllers.dart';
 import 'dashboard_screen.dart';
 import 'orders_screen.dart';
 import 'products_screen.dart';
@@ -27,14 +28,16 @@ class MarketingRoleMain extends StatefulWidget {
 class _MarketingRoleMainState extends State<MarketingRoleMain> {
   int _index = 0;
 
-  void _select(int i) => setState(() => _index = i);
-
-  void _logout() {
-    Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(builder: (_) => const SignInScreen()),
-      (route) => false,
-    );
+  @override
+  void initState() {
+    super.initState();
+    // Warm all tabs (incl. the dashboard stats) with live backend data on login.
+    MarketingProductsController.instance.refresh();
+    MarketingCouponsController.instance.refresh();
+    MarketingOrdersController.instance.refresh();
   }
+
+  void _select(int i) => setState(() => _index = i);
 
   @override
   Widget build(BuildContext context) {
@@ -50,25 +53,42 @@ class _MarketingRoleMainState extends State<MarketingRoleMain> {
     ];
 
     return PopScope(
-      canPop: _index == 0,
+      canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _index != 0) _select(0);
+        if (didPop) return;
+        if (_index != 0) {
+          _select(0);
+        } else {
+          maybeExitApp(context);
+        }
       },
       child: Scaffold(
         backgroundColor: AppColors.pageBg,
-        appBar: AppBar(
-          backgroundColor: AppColors.pageBg,
-          elevation: 0,
-          automaticallyImplyLeading: false,
-          actions: [
-            IconButton(
-              onPressed: _logout,
-              icon: const Icon(Icons.logout, color: AppColors.darkText),
-              tooltip: 'Logout',
-            ),
-          ],
+        // No app bar: each tab draws its own gradient header. We fill the
+        // status-bar strip with the same brand gradient so the green banner
+        // reads edge-to-edge (no white gap). Logout is in the Dashboard header.
+        body: BrandStatusBar(
+          child: Stack(
+            children: [
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: MediaQuery.paddingOf(context).top,
+                child: const DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [AppColors.darkGreen, AppColors.primary],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                  ),
+                ),
+              ),
+              IndexedStack(index: _index, children: tabs),
+            ],
+          ),
         ),
-        body: IndexedStack(index: _index, children: tabs),
         bottomNavigationBar: NavigationBarTheme(
           data: NavigationBarThemeData(
             backgroundColor: Colors.white,
